@@ -33,7 +33,7 @@ py -3.13 tools/history.py C:\Private\Profile1 C:\Exports\Phone.zip C:\Exports\Ta
 $env:SAFARI2_HISTORY_DIR = 'C:\Private\Profile1'
 ~~~
 
-Launch your own build from that shell. The browser reads visited.tsv and windows.tsv at startup and shows up to 200 recent URLs. The WebKit history callback supplies visited links. Actual coloring depends on WebKit and page styles and remains unverified.
+Launch your own build from that shell. The browser reads visited.tsv and windows.tsv at startup and shows up to 200 recent URLs. The WebKit history callback supplies visited links. The Windows Favorites marker responded to a synthetic phone feed. Native website links remained uncolored in the stock WinCairo test. The [candidate WebKit patch](tools/wincairo-visited.patch) connects the Windows view to the process pool store used by WKContextAddVisitedLink. It passes git apply --check at the pinned revision. It has not been compiled or included in this SDK. Use a separate process pool per profile.
 
 Windows recording is off by default. Setting SAFARI2_RECORD_HISTORY to 1 in the same shell before launch opts into logging web URLs, including query strings, to windows.tsv. This branch offers no private browsing exclusion. **These files contain plaintext browsing history.** Keep them private. Session clearing does not delete them. To remove transferred data, close the browser, remove the exchange files in your private folder and exclude old exports from future merges.
 
@@ -47,7 +47,7 @@ The [transport drill](tools/DRIVE-TEST.md) checks only synthetic files. It never
 
 ### Windows build and offline checks
 
-See [START-HERE](START-HERE.txt) for shortcuts and profile details. A local x64 Release build linked against the Lumen WebKit SDK. Interactive browsing and cloud delivery still need live testing. This is an unsigned development build.
+See [START-HERE](START-HERE.txt) for shortcuts and profile details. A local x64 Release build linked against the Lumen WebKit SDK. The Windows browser ran on an isolated desktop with synthetic profiles. Navigation, JavaScript, local storage, HTTPS, muted H.264 and an embedded YouTube player were exercised. Interactive controls, NVIDIA RTX Video Super Resolution and live iCloud delivery remain unverified. This is an unsigned development build.
 
 With LLVM MinGW on PATH, CMake, Ninja, Python 3.13 and Node installed, run from the repository root in PowerShell. Use the [pinned Lumen SDK](https://github.com/Experimental1X/Lumen-webkit/releases/tag/webkit-sdk-7c3fb01227f0) archive webkit-sdk-win-x64.zip in the parent folder.
 

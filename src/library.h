@@ -49,7 +49,7 @@ struct Library {
         std::ifstream in(file,std::ios::binary);
         std::string head,m,e,n,h;
         Library next;
-        if(!std::getline(in,head) || head!="SafariTwo 1" ||
+        if(!std::getline(in,head) || (head!="SafariTwo 1" && head!="SafariTwo 1\r") ||
             !(in>>std::quoted(m)>>std::quoted(e)>>std::quoted(n)>>std::quoted(h)>>next.options.pageZoom>>next.options.showFullUrl))return false;
         if(!std::isfinite(next.options.pageZoom)||next.options.pageZoom<0.5||next.options.pageZoom>3)return false;
         if(m=="Dark"||m=="Light")next.mode=toUtf16(m);

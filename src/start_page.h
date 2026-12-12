@@ -3,18 +3,19 @@
 
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include "settings_page.h"
 #include "logo_data.h"
 
 namespace safari {
 
-inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std::wstring>>& favorites={},const char* status="History exchange is off") {
+inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std::wstring>>& favorites={},const char* status="History exchange is off",const std::unordered_set<std::wstring>& visited={}) {
     std::string html = R"HTML(<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Start Page — Safari 2.0</title>
+<title>Start Page</title>
 <style>
   *{box-sizing:border-box}
   html,body{margin:0;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#f5f5f7}
@@ -67,6 +68,10 @@ inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std
             std::to_string((number*83+207)%360)+",70%,55%),hsl("+std::to_string((number*83+232)%360)+",65%,38%))'>"+
             htmlEscape(toUtf8(label.substr(0,1)))+"</div><div class='label' style='max-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>"+
             htmlEscape(toUtf8(label))+"</div></a>";
+        if (visited.contains(url)) {
+            auto pos=html.rfind("</a>");
+            html.insert(pos,colors::light?"<small style='color:#673ab7'>Visited</small>":"<small style='color:#ceb0ff'>Visited</small>");
+        }
         ++number;
     }
     if (!number) html+="<div style='grid-column:1/-1'>Press Ctrl + D to add a favorite.</div>";

@@ -15,19 +15,20 @@ enum VisitStore {
         return url
     }
 
-    static func append(_ raw: String) -> Bool {
+    // Keep the original event time across retries so replays cannot outrank newer visits.
+    static func append(_ raw: String, timestamp: Int64, writer: String, retrying: Bool = false) -> Bool {
         guard let prefs = settings, prefs.bool(forKey: "enabled"),
-              let id = prefs.string(forKey: "writer"), UUID(uuidString: id) != nil,
+              let id = prefs.string(forKey: "writer"), id == writer, UUID(uuidString: id) != nil,
               let url = valid(raw), let dir = root else { return false }
         do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         catch { return false }
         let file = dir.appendingPathComponent("s2-ios-\(id).tsv")
-        let timestamp = Int64(Date().timeIntervalSince1970 * 1_000_000)
         let row = Data("\(timestamp)\t\(url.absoluteString)\n".utf8)
         var saved = false
         var error: NSError?
         NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &error) { dest in
-            guard prefs.bool(forKey: "enabled") else { return }
+            guard prefs.bool(forKey: "enabled"), prefs.string(forKey:"writer") == writer,
+                  !retrying || prefs.bool(forKey:"retry") else { return }
             do {
                 if !FileManager.default.fileExists(atPath: dest.path) {
                     try row.write(to: dest, options: .withoutOverwriting)
@@ -52,7 +53,7 @@ enum VisitStore {
         let files = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
         var latest = [URL:Int64]()
         for file in files.filter({ $0.lastPathComponent.hasPrefix("s2-") && $0.pathExtension == "tsv" }).prefix(64) {
-            let props = try file.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+            guard let props = try? file.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]) else { continue }
             guard props.isRegularFile == true, props.isSymbolicLink != true,
                   let n = props.fileSize, n <= 32 * 1024 * 1024 else { continue }
             try? fm.startDownloadingUbiquitousItem(at: file)
@@ -70,7 +71,7 @@ enum VisitStore {
             guard error == nil, let data = tail else { continue }
             for row in String(decoding: data, as: UTF8.self).components(separatedBy:"\n").dropLast().suffix(500) {
                 let v = row.split(separator:"\t", maxSplits:1)
-                guard v.count == 2, let t = Int64(v[0]), t > 0, let url = valid(String(v[1])) else { continue }
+                guard v.count == 2, let t = Int64(v[0]), t > 0, t <= Int64(Date().timeIntervalSince1970 * 1_000_000) + 86_400_000_000, let url = valid(String(v[1])) else { continue }
                 latest[url] = max(latest[url] ?? 0,t)
             }
         }

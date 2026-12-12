@@ -37,6 +37,9 @@ int main(int argc,char** argv) try{
     a.reading.emplace_back(L"Caf\u00e9",L"https://example.org/news");
     require(a.save(file)&&b.load(file)&&b.bookmarks==a.bookmarks&&b.reading==a.reading&&b.mode==L"Dark"&&b.options.pageZoom==1.25&&b.options.homepage==a.options.homepage,"favorites, reading list and preferences round trip");
     auto start=getStartPageHtml(b.bookmarks);
+    auto seen=getStartPageHtml(b.bookmarks,"Receive only",{b.bookmarks.front().second,L"https://unlisted.example/"});
+    require(start.find(">Visited</small>")==std::string::npos && seen.find(">Visited</small>")!=std::string::npos &&
+        seen.find("unlisted.example")==std::string::npos,"only matching favorites expose visited status");
     require(start.find("&lt;Book&gt;")!=std::string::npos && start.find("?a=1&amp;b=2")!=std::string::npos,"live Favorites HTML escaping");
     require(decodeSetting(L"Empty%20Page")==L"Empty Page" && decodeSetting(L"%E6%9D%B1%26%25")==L"\u6771&%","settings URL decoding");
     require(normalizeInput(L"caf\u00e9 tea",b.options.searchEngine)==L"https://duckduckgo.com/?q=caf%C3%A9+tea","UTF-8 search engine query");

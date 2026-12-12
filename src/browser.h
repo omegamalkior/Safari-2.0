@@ -5,6 +5,7 @@
 #include <gdiplus.h>
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include <future>
 #include "visit_merge.h"
 #include <memory>
@@ -110,6 +111,8 @@ private:
     std::vector<BookmarkItem> m_bookmarks;
     std::vector<ReadingItem> m_readingList;
     std::vector<HistoryItem> m_history;
+    std::unordered_set<std::wstring> m_visited;
+    void updateStartPages();
     drive::Config m_drive = drive::Config::load();
     std::shared_ptr<drive::Reader> m_reader = std::make_shared<drive::Reader>();
     std::future<drive::Batch> m_poll;

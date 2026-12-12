@@ -3,7 +3,7 @@ Safari 2.0 for Windows x64 | Unofficial development build
 Extract the entire ZIP to its own folder and start Safari 2.0.exe from there.
 Keep WebKit.resources, the DLLs and the three WebKit helper programs together.
 Requires a recent 64-bit Windows installation and the Microsoft Visual C++ x64
-runtime. Unsigned and not yet tested in a live WebKit session. For evaluation
+runtime. Unsigned. Tested on an isolated desktop with WebKit and muted video. For evaluation
 with test data only. Avoid sensitive accounts and do not bypass Windows warnings.
 
 Ctrl+L       Address or search          Ctrl+T          New tab
@@ -26,6 +26,7 @@ Choose No to receive only. Yes records full web URLs in readable files including
 search terms and private links. There is no private window exclusion on Windows.
 Turn Off History Exchange stops folder polling. Existing files remain.
 The iOS companion requires separate signing and installation on each device.
+Visited markers work in Favorites. Website link colors remain unverified.
 Signing into iCloud alone cannot provide native Safari sync. Test with dummy
 links first. Read the companion notes before enabling this experimental feature.
 https://github.com/omegamalkior/Safari-2.0/tree/safari-desktop/ios

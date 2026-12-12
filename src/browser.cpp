@@ -23,6 +23,12 @@ Browser::Browser() = default;
 
 Browser::~Browser() {
     DownloadsManager::instance().setChangeListener({});
+    if (m_editAddress && IsWindow(m_editAddress)) {
+        SetWindowLongPtrW(m_editAddress,GWLP_WNDPROC,(LONG_PTR)m_origEditProc);
+        SetWindowLongPtrW(m_editAddress,GWLP_USERDATA,0);
+        DestroyWindow(m_editAddress);
+        m_editAddress=nullptr;
+    }
     if (m_editSidebarSearch && IsWindow(m_editSidebarSearch)) {
         SetWindowLongPtrW(m_editSidebarSearch,GWLP_WNDPROC,(LONG_PTR)m_origSearchProc);
         DestroyWindow(m_editSidebarSearch);
@@ -54,7 +60,7 @@ std::string Browser::startPage() const {
     prefs::Library::List favorites;
     for(auto& b:m_bookmarks) favorites.emplace_back(b.title,b.url);
     return getStartPageHtml(favorites,m_drive.root.empty()?"History exchange is off":
-        m_unavailable?"History exchange needs attention":m_drive.writer.empty()?"History exchange: receive only":"History exchange: sending and receiving");
+        m_unavailable?"History exchange needs attention":m_drive.writer.empty()?"History exchange: receive only":"History exchange: sending and receiving",m_visited);
 }
 
 void Browser::configureExchange(bool disable) {
@@ -109,9 +115,13 @@ void Browser::configureExchange(bool disable) {
     refreshAppearance();
 }
 
-void Browser::saveLibrary() {
+void Browser::updateStartPages() {
     for(auto& tab:m_tabs)
         if (tab.webView && tab.url==L"chronos:start")tab.webView->loadHtml(startPage(),"chronos:start");
+}
+
+void Browser::saveLibrary() {
+    updateStartPages();
     if (!m_canSave) return;
     prefs::Library data;
     data.mode=appearance;
@@ -260,7 +270,8 @@ bool Browser::initialize(HWND hwnd) {
     for (auto& [url,time] : latest) ordered.emplace_back(time,url);
     std::sort(ordered.rbegin(),ordered.rend());
     for (auto& [time,url] : ordered) {
-        if (m_history.size()>=200) break;
+        if (m_visited.size()<100000) m_visited.insert(toUtf16(url));
+        if (m_history.size()>=200) continue;
         HistoryItem item{};
         item.stamp=time;
         item.url=toUtf16(url);
@@ -555,7 +566,7 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         return;
     }
     if (target == L"chronos:clear_all_data" || target == L"safari:clear_all_data") {
-        m_history.clear(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
+        m_history.clear(); m_visited.clear(); updateStartPages(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
         if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
         DownloadsManager::instance().clearCompleted();
         m_tabs[tabIdx].webView->loadHtml(getSettingsPageHtml(m_settings), "chronos:settings#privacy");
@@ -605,6 +616,7 @@ void Browser::navigate(const std::wstring& input) {
 void Browser::recordHistory(const std::wstring& title, const std::wstring& url) {
     auto utf8=toUtf8(url);
     exchange::record(utf8);
+    if (m_visited.size()<100000 && m_visited.insert(url).second) updateStartPages();
     if (auto ctx=WebKitHost::instance().context()) {
         if (auto link=WKStringCreateWithUTF8CString(utf8.c_str())) {
             WKContextAddVisitedLink(ctx,link);
@@ -659,7 +671,9 @@ void Browser::mergeDrive(drive::Batch batch) {
     m_unavailable=batch.unavailable;
     for (auto& row: batch.unsent) if (m_pending.size()<512) m_pending.push_back(std::move(row));
     auto ctx=WebKitHost::instance().context();
-    const auto shown=mergeVisits(m_history,batch.visits,m_cleared,[ctx](const std::string& url) {
+    auto previous=m_visited.size();
+    const auto shown=mergeVisits(m_history,batch.visits,m_cleared,[this,ctx](const std::string& url) {
+        if (m_visited.size()<100000) m_visited.insert(toUtf16(url));
         if (ctx) {
             if (auto link=WKStringCreateWithUTF8CString(url.c_str())) {
                 WKContextAddVisitedLink(ctx,link);
@@ -667,6 +681,9 @@ void Browser::mergeDrive(drive::Batch batch) {
             }
         }
     });
+    if (drive::env(L"SAFARI2_SILENT_TEST")==L"1")
+        SetPropW(m_hwnd,L"S2TestHistory",reinterpret_cast<HANDLE>(m_history.size()));
+    if (previous!=m_visited.size() || before!=m_unavailable) updateStartPages();
     if (shown || before!=m_unavailable) InvalidateRect(m_hwnd,nullptr,FALSE);
 }
 
@@ -1141,6 +1158,7 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
     g.DrawLine(&splitPen, sbW - 2, 0, sbW - 2, (int)height);
 
     Gdiplus::Font heading(L"Segoe UI",10.5f,Gdiplus::FontStyleBold);
+    Gdiplus::SolidBrush visitedInk(colors::light?Gdiplus::Color(255,103,58,183):Gdiplus::Color(255,206,176,255));
     Gdiplus::SolidBrush textWhite(colors::TextPrimary),textMuted(colors::TextSecondary),button(colors::SidebarSegment);
     Gdiplus::StringFormat sfCenter;
     sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -1228,11 +1246,11 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
             Gdiplus::SolidBrush badgeInk(Gdiplus::Color(255,255,255,255));
             g.DrawString(lbuf, -1, &lf, Gdiplus::RectF(14.0f, (float)curY + 2.0f, 22.0f, 22.0f), &sf, &badgeInk);
 
-            g.DrawString(b.title.c_str(), -1, &itemFont, Gdiplus::PointF(44.0f, (float)curY + 4.0f), &textWhite);
+            g.DrawString(b.title.c_str(), -1, &itemFont, Gdiplus::PointF(44.0f, (float)curY + 4.0f), m_visited.contains(b.url)?&visitedInk:&textWhite);
             curY += 34;
         }
     } else if (m_activeSidebarTab == SidebarTab::ReadingList) {
-        g.DrawString(L"UNREAD", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 126.0f), &headerTagBrush);
+        g.DrawString(L"READING LIST", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 126.0f), &headerTagBrush);
 
         int curY = 150;
         size_t skip=m_skip;
@@ -1240,7 +1258,7 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
             if (!matches(r.title,r.url)) continue;
             if (skip) {--skip;continue;}
             if (curY > height - 70) break;
-            g.DrawString(r.title.c_str(), -1, &itemBoldFont, Gdiplus::PointF(14.0f, (float)curY), &textWhite);
+            g.DrawString(r.title.c_str(), -1, &itemBoldFont, Gdiplus::PointF(14.0f, (float)curY), m_visited.contains(r.url)?&visitedInk:&textWhite);
             g.DrawString(r.excerpt.c_str(), -1, &subFont, Gdiplus::RectF(14.0f, (float)curY + 20.0f, (float)(sbW - 28), 32.0f), nullptr, &textMuted);
             curY += 58;
         }
@@ -1817,7 +1835,7 @@ void Browser::onMouseDown(POINT pt) {
             return;
         }
         if (m_activeSidebarTab == SidebarTab::History && PtInRect(&m_btnClearHistoryRect, pt)) {
-            m_history.clear(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
+            m_history.clear(); m_visited.clear(); updateStartPages(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
             if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;

@@ -1,0 +1,18 @@
+--- a/Source/WebKit/UIProcess/win/WebView.cpp
++++ b/Source/WebKit/UIProcess/win/WebView.cpp
+@@ -41,6 +41,7 @@
+ #include "WebPageGroup.h"
+ #include "WebPageProxy.h"
+ #include "WebProcessPool.h"
++#include "VisitedLinkStore.h"
+ #include <WebCore/Cursor.h>
+ #include <WebCore/Document.h>
+ #include <WebCore/Editor.h>
+@@ -242,6 +243,7 @@
+     Ref pageConfiguration = configuration.copy();
+     pageConfiguration->preferences().setAllowTestOnlyIPC(pageConfiguration->allowTestOnlyIPC());
+     WebProcessPool& processPool = pageConfiguration->processPool();
++    pageConfiguration->setVisitedLinkStore(&processPool.visitedLinkStore());
+     lazyInitialize(m_page, processPool.createWebPage(*m_pageClient, WTF::move(pageConfiguration)));
+ 
+     auto& configurationFromPage = m_page->configuration();

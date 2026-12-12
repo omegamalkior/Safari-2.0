@@ -84,7 +84,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!g_browser->initialize(hwnd)) {
             delete g_browser;
             g_browser=nullptr;
-            MessageBoxW(hwnd, L"Failed to initialize Safari 2.0 WebKit engine.", L"Safari 2.0", MB_ICONERROR);
+            if (!GetEnvironmentVariableW(L"SAFARI2_SILENT_TEST",nullptr,0))
+                MessageBoxW(hwnd, L"Failed to initialize Safari 2.0 WebKit engine.", L"Safari 2.0", MB_ICONERROR);
             return -1;
         }
         return 0;
@@ -222,8 +223,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_DESTROY:
         if (g_browser) {
-            delete g_browser;
+            auto* browser=g_browser;
             g_browser = nullptr;
+            delete browser;
         }
         PostQuitMessage(0);
         return 0;

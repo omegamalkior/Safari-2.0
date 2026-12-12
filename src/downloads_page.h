@@ -15,7 +15,7 @@ inline std::string getDownloadsPageHtml() {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Downloads — Safari 2.0</title>
+<title>Downloads</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {

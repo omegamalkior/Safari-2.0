@@ -3,6 +3,7 @@
 #include "downloads.h"
 #include <WebKit/WKView.h>
 #include <WebKit/WKPage.h>
+#include <WebKit/WKPagePrivate.h>
 #include <WebKit/WKContext.h>
 #include <WebKit/WKContextHistoryClient.h>
 #include "drive.h"
@@ -68,8 +69,8 @@ static void configurePreferences(WKPreferencesRef prefs) {
     // Media & video playback permissions for YouTube / HTML5 streaming
     WKPreferencesSetMediaPlaybackAllowsInline(prefs, true);
     WKPreferencesSetInlineMediaPlaybackRequiresPlaysInlineAttribute(prefs, false);
-    WKPreferencesSetMediaPlaybackRequiresUserGesture(prefs, true);
-    WKPreferencesSetVideoPlaybackRequiresUserGesture(prefs, true);
+    WKPreferencesSetMediaPlaybackRequiresUserGesture(prefs, false);
+    WKPreferencesSetVideoPlaybackRequiresUserGesture(prefs, false);
     WKPreferencesSetAudioPlaybackRequiresUserGesture(prefs, true);
     WKPreferencesSetMainContentUserGestureOverrideEnabled(prefs, false);
     WKPreferencesSetMediaUserGestureInheritsFromDocument(prefs, true);
@@ -172,6 +173,8 @@ bool WebView::create(HWND parent, const RECT& bounds,WKPageConfigurationRef supp
 
     if (!m_page) { destroy(); return false; }
 
+    if (drive::env(L"SAFARI2_SILENT_TEST")==L"1") WKPageSetMuted(m_page,kWKMediaAudioMuted);
+    WKPageSetAddsVisitedLinks(m_page,true);
     setupNavigationClient();
     WKPageUIClientV13 ui{};
     ui.base.version=13;
@@ -181,7 +184,7 @@ bool WebView::create(HWND parent, const RECT& bounds,WKPageConfigurationRef supp
         const auto* view=static_cast<const WebView*>(info);
         HWND owner=GetAncestor(view->window(),GA_ROOT);
         IFileOpenDialog* dialog=nullptr;
-        if (!owner || !IsWindowVisible(view->window()) || WKOpenPanelParametersGetAllowsDirectories(params) ||
+        if (drive::env(L"SAFARI2_SILENT_TEST")==L"1" || !owner || !IsWindowVisible(view->window()) || WKOpenPanelParametersGetAllowsDirectories(params) ||
             FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)))) {
             WKOpenPanelResultListenerCancel(listener);
             return;
@@ -238,8 +241,10 @@ void WebView::destroy() {
         if (m_page && !WKPageIsClosed(m_page)) {
             WKPageSetPageNavigationClient(m_page,nullptr);
             WKPageSetPageUIClient(m_page,nullptr);
-            WKPageClose(m_page);
         }
+        // The WinCairo child window holds a raw view pointer. WM_DESTROY closes the page.
+        if (w && IsWindow(w)) DestroyWindow(w);
+        else if (m_page && !WKPageIsClosed(m_page)) WKPageClose(m_page);
         WKRelease(m_view);
         m_view = nullptr;
         m_page = nullptr;
@@ -392,6 +397,7 @@ static void attachDownload(WKDownloadRef download) {
     if (!download || transfers.contains(download)) return;
     WKDownloadClientV0 client{};
     client.decideDestinationWithResponse=[](WKDownloadRef d,WKURLResponseRef response,WKStringRef suggestion,const void*) -> WKStringRef {
+        if (drive::env(L"SAFARI2_SILENT_TEST")==L"1") return nullptr;
         auto name=wkStringToWString(suggestion);
         name.erase(0,name.find_last_of(L"\\/")+1);
         for (auto& ch:name) if (ch<32 || wcschr(L":*?\"<>|",ch)) ch=L'_';
@@ -521,6 +527,8 @@ void WebView::didFailNavigation(WKPageRef, WKNavigationRef, WKErrorRef error, WK
     if (self->onLoadingChanged) self->onLoadingChanged(false);
     if (self->onNavStateChanged) self->onNavStateChanged();
 
+    if (error && drive::env(L"SAFARI2_SILENT_TEST")==L"1")
+        SetPropW(self->m_parent,L"S2TestError",reinterpret_cast<HANDLE>(static_cast<INT_PTR>(WKErrorGetErrorCode(error))));
     if(!error || WKErrorGetErrorCode(error)==kWKErrorCodeFrameLoadInterruptedByPolicyChange || WKErrorGetErrorCode(error)==-999) return;
     auto failing=WKErrorCopyFailingURL(error);
     auto str=failing?WKURLCopyString(failing):nullptr;
