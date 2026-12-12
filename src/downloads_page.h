@@ -13,7 +13,7 @@ inline std::string getDownloadsPageHtml() {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Downloads — Chronos</title>
+<title>Downloads — Safari 2.0</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -211,7 +211,7 @@ inline std::string getDownloadsPageHtml() {
     <div class="header-left">
       <img class="header-logo" src="data:image/png;base64,)HTML";
     html += getChronosLogoBase64();
-    html += R"HTML(" alt="Chronos Logo">
+    html += R"HTML(" alt="Safari 2.0 Logo">
       <h1>Downloads</h1>
     </div>
     <div class="header-actions">
@@ -230,7 +230,7 @@ inline std::string getDownloadsPageHtml() {
     <div class="empty-state">
       <div class="empty-icon">&#10515;</div>
       <div class="empty-title">No Downloads</div>
-      <div>Files you download in Chronos will appear here.</div>
+      <div>Files you download in Safari 2.0 will appear here.</div>
     </div>
 )HTML";
     } else {

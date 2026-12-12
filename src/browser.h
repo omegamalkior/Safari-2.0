@@ -20,7 +20,7 @@ enum class SidebarTab {
 
 struct Tab {
     std::unique_ptr<WebView> webView;
-    std::wstring title = L"Compass";
+    std::wstring title = L"Start Page";
     std::wstring url = L"chronos:start";
     bool isLoading = false;
 };
@@ -58,6 +58,8 @@ public:
 
     // Mouse & Keyboard interaction
     void onMouseMove(POINT pt);
+    void cancelWindowPress() { m_pressedLight = 0; }
+    bool fullScreen() const { return m_fullScreen; }
     void onMouseDown(POINT pt);
     void onMouseUp(POINT pt);
     void onMouseLeave();
@@ -136,6 +138,12 @@ private:
     std::vector<RECT> m_downloadRevealRects;
 
     // Hover states
+    int lightAt(POINT pt) const;
+    void toggleFullScreen();
+    int m_pressedLight = 0;
+    bool m_fullScreen = false;
+    LONG_PTR m_normalStyle = 0;
+    WINDOWPLACEMENT m_normalPlacement{ sizeof(WINDOWPLACEMENT) };
     int m_hoverTraffic = 0; // 1=close, 2=min, 3=max
     bool m_hoverSidebar = false;
     bool m_hoverSettings = false;

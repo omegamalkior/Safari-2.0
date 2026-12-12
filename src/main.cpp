@@ -38,7 +38,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         POINT clientPt = screenPt;
         ScreenToClient(hwnd, &clientPt);
 
-        if (!IsZoomed(hwnd)) {
+        if (!IsZoomed(hwnd) && !(g_browser && g_browser->fullScreen())) {
             RECT rc;
             GetClientRect(hwnd, &rc);
             int border = 6;
@@ -56,7 +56,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (g_browser->isHitInteractive(clientPt)) {
                 return HTCLIENT;
             }
-            if (clientPt.y < 50) {
+            if (clientPt.y < 50 && !g_browser->fullScreen()) {
                 return HTCAPTION;
             }
         }
@@ -77,7 +77,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         g_browser = new safari::Browser();
         if (!g_browser->initialize(hwnd)) {
-            MessageBoxW(hwnd, L"Failed to initialize Chronos WebKit engine.", L"Chronos Error", MB_ICONERROR);
+            MessageBoxW(hwnd, L"Failed to initialize Safari 2.0 WebKit engine.", L"Safari 2.0", MB_ICONERROR);
             return -1;
         }
         return 0;
@@ -100,6 +100,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case WM_CAPTURECHANGED:
+        if (g_browser) g_browser->cancelWindowPress();
+        InvalidateRect(hwnd,nullptr,FALSE);
+        break;
+    case WM_ACTIVATE:
+        InvalidateRect(hwnd,nullptr,FALSE);
+        break;
     case WM_MOUSEMOVE: {
         POINT pt{ (short)LOWORD(lParam), (short)HIWORD(lParam) };
         TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
@@ -227,7 +234,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     HWND hwnd = CreateWindowExW(
         WS_EX_APPWINDOW,
         wc.lpszClassName,
-        L"Compass",
+        L"Safari 2.0",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, 1280, 840,
         nullptr, nullptr, hInstance, nullptr);
@@ -247,6 +254,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
+        if (g_browser && (msg.hwnd==hwnd || IsChild(hwnd,msg.hwnd)) &&
+            (msg.message==WM_KEYDOWN || msg.message==WM_SYSKEYDOWN)) {
+            if (msg.wParam==VK_F11 && (msg.lParam & (1L<<30))) continue;
+            if (g_browser->onKeyDown(msg.wParam)) continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

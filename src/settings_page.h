@@ -38,7 +38,7 @@ inline std::string getSettingsPageHtml(const BrowserSettings& s = BrowserSetting
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Settings — Chronos Compass</title>
+<title>Settings — Safari 2.0</title>
 <style>
   *{box-sizing:border-box}
   html,body{margin:0;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#f5f5f7;background:#1e1e22;user-select:none}
@@ -148,7 +148,7 @@ inline std::string getSettingsPageHtml(const BrowserSettings& s = BrowserSetting
     html += getChronosLogoBase64();
     html += R"HTML(" alt="Logo">
     <div class="app-banner-info">
-      <h2>Chronos Compass</h2>
+      <h2>Safari 2.0</h2>
       <p>Apple WebKit WinCairo &bull; Version 18.0 (Build 2026.10)</p>
     </div>
   </div>
@@ -199,7 +199,7 @@ inline std::string getSettingsPageHtml(const BrowserSettings& s = BrowserSetting
     <div class="group">
       <div class="row">
         <div class="label-group">
-          <div class="label">Chronos opens with</div>
+          <div class="label">Safari 2.0 opens with</div>
           <div class="desc">Window state restored when starting the browser</div>
         </div>
         <select>
@@ -524,7 +524,7 @@ inline std::string getSettingsPageHtml(const BrowserSettings& s = BrowserSetting
           <div class="label">Manage Website Data</div>
           <div class="desc">View and prune stored cache, databases, and local storage</div>
         </div>
-        <button class="btn-action btn-danger" onclick="if(confirm('Are you sure you want to clear browsing history, download logs, and cached data?')){ location.href='chronos:clear_all_data'; }">Clear All Data…</button>
+        <button class="btn-action btn-danger" onclick="if(confirm('Clear this session and completed downloads? History exchange files will remain on disk and reload at startup.')){ location.href='chronos:clear_all_data'; }">Clear Session…</button>
       </div>
     </div>
   </div>

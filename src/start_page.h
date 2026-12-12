@@ -11,7 +11,7 @@ inline std::string getStartPageHtml() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Compass — Chronos Compass</title>
+<title>Start Page — Safari 2.0</title>
 <style>
   *{box-sizing:border-box}
   html,body{margin:0;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#f5f5f7}
@@ -48,8 +48,8 @@ inline std::string getStartPageHtml() {
   <div class="app-header">
     <img class="chronos-logo" src="data:image/png;base64,)HTML";
     html += getChronosLogoBase64();
-    html += R"HTML(" alt="Chronos Compass Logo">
-    <h1 class="app-title">Chronos Compass</h1>
+    html += R"HTML(" alt="Safari 2.0 Logo">
+    <h1 class="app-title">Safari 2.0</h1>
     <div class="app-sub">Apple WebKit Engine</div>
   </div>
 
@@ -73,7 +73,7 @@ inline std::string getStartPageHtml() {
     </div>
   </div>
 
-  <div class="engine">Chronos Compass &bull; Apple WebKit Engine</div>
+  <div class="engine">Safari 2.0 &bull; Apple WebKit Engine</div>
 </div>
 </body>
 </html>)HTML";

@@ -4,6 +4,8 @@
 #include <WebKit/WKView.h>
 #include <WebKit/WKPage.h>
 #include <WebKit/WKContext.h>
+#include <WebKit/WKContextHistoryClient.h>
+#include "history_exchange.h"
 #include <WebKit/WKPageGroup.h>
 #include <WebKit/WKPageConfigurationRef.h>
 #include <WebKit/WKPreferencesRef.h>
@@ -70,6 +72,19 @@ bool WebKitHost::initialize() {
 
     m_context = WKContextCreateWithConfiguration(nullptr);
     if (!m_context) return false;
+    if (!exchange::folder().empty()) {
+        WKContextHistoryClientV0 history{};
+        history.populateVisitedLinks = [](WKContextRef ctx, const void*) {
+            exchange::read([ctx](long long, const std::string& url) {
+                WKStringRef link = WKStringCreateWithUTF8CString(url.c_str());
+                if (link) {
+                    WKContextAddVisitedLink(ctx,link);
+                    WKRelease(link);
+                }
+            });
+        };
+        WKContextSetHistoryClient(m_context,&history.base);
+    }
 
     WKStringRef groupName = WKStringCreateWithUTF8CString("ChronosCompassPageGroup");
     m_pageGroup = WKPageGroupCreateWithIdentifier(groupName);

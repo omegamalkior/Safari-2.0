@@ -1,4 +1,7 @@
 #include "browser.h"
+#include "history_exchange.h"
+#include <WebKit/WKContext.h>
+#include <map>
 #include "gfx.h"
 #include "util.h"
 #include "start_page.h"
@@ -110,6 +113,27 @@ bool Browser::initialize(HWND hwnd) {
         initialUrl = normalizeInput(szArgList[1]);
     }
     if (szArgList) LocalFree(szArgList);
+    // Combine the two feeds for the 200 most recent sidebar entries.
+    std::map<std::string,long long> latest;
+    exchange::read([&](long long stamp,const std::string& url) {
+        auto& previous=latest[url];
+        if (stamp>previous) previous=stamp;
+    });
+    std::vector<std::pair<long long,std::string>> ordered;
+    for (auto& [url,time] : latest) ordered.emplace_back(time,url);
+    std::sort(ordered.rbegin(),ordered.rend());
+    for (auto& [time,url] : ordered) {
+        if (m_history.size()>=200) break;
+        HistoryItem item{};
+        item.url=toUtf16(url);
+        item.domain=extractDomain(item.url);
+        item.title=item.domain;
+        ULARGE_INTEGER ticks{};
+        ticks.QuadPart=116444736000000000ULL + time*10ULL;
+        FILETIME utc{ticks.LowPart,ticks.HighPart},local{};
+        if (FileTimeToLocalFileTime(&utc,&local) && FileTimeToSystemTime(&local,&item.time))
+            m_history.push_back(item);
+    }
     createTab(initialUrl);
     handleResize();
     return true;
@@ -160,7 +184,7 @@ void Browser::createTab(const std::wstring& url) {
         if (idx >= 0 && (size_t)idx < m_tabs.size()) {
             m_tabs[idx].title = newTitle.empty() ? extractDomain(m_tabs[idx].url) : newTitle;
             if (m_activeTab == (size_t)idx) {
-                SetWindowTextW(m_hwnd, (m_tabs[idx].title + L" — Chronos").c_str());
+                SetWindowTextW(m_hwnd, (m_tabs[idx].title + L" — Safari 2.0").c_str());
             }
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
@@ -250,7 +274,7 @@ void Browser::selectTab(size_t index) {
         KillTimer(m_hwnd, 2002);
     }
 
-    SetWindowTextW(m_hwnd, (m_tabs[m_activeTab].title + L" — Chronos").c_str());
+    SetWindowTextW(m_hwnd, (m_tabs[m_activeTab].title + L" — Safari 2.0").c_str());
     RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
@@ -424,6 +448,7 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
     }
     if (target == L"chronos:clear_all_data" || target == L"safari:clear_all_data") {
         m_history.clear();
+        if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
         DownloadsManager::instance().clearCompleted();
         m_tabs[tabIdx].webView->loadHtml(getSettingsPageHtml(m_settings), "chronos:settings#privacy");
         InvalidateRect(m_hwnd, nullptr, FALSE);
@@ -470,6 +495,7 @@ void Browser::navigate(const std::wstring& input) {
 }
 
 void Browser::recordHistory(const std::wstring& title, const std::wstring& url) {
+    exchange::record(toUtf8(url));
     HistoryItem item;
     item.title = title.empty() ? extractDomain(url) : title;
     item.url = url;
@@ -655,14 +681,37 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
     Gdiplus::Pen borderPen(colors::ChromeBorder, 1.0f);
     g.DrawLine(&borderPen, 0, 85, (int)width, 85);
 
-    // Traffic Lights
-    Gdiplus::SolidBrush closeBrush(colors::TrafficClose);
-    Gdiplus::SolidBrush minBrush(colors::TrafficMin);
-    Gdiplus::SolidBrush maxBrush(colors::TrafficMax);
-
-    g.FillEllipse(&closeBrush, m_btnTrafficClose.left, m_btnTrafficClose.top, 12, 12);
-    g.FillEllipse(&minBrush, m_btnTrafficMin.left, m_btnTrafficMin.top, 12, 12);
-    g.FillEllipse(&maxBrush, m_btnTrafficMax.left, m_btnTrafficMax.top, 12, 12);
+    const bool active = GetActiveWindow() == m_hwnd || m_hoverTraffic;
+    auto light = [&](RECT r, Gdiplus::Color color, int id) {
+        const int x = int(r.left)+6, y = int(r.top)+6;
+        Gdiplus::SolidBrush fill(active ? color : Gdiplus::Color(255,118,118,123));
+        g.FillEllipse(&fill, x-6, y-6, 12, 12);
+        Gdiplus::Pen edge(Gdiplus::Color(55,0,0,0), 0.8f);
+        g.DrawEllipse(&edge,x-6,y-6,12,12);
+        if (!m_hoverTraffic) return;
+        if (m_pressedLight == id && m_hoverTraffic == id) {
+            Gdiplus::SolidBrush shade(Gdiplus::Color(60,0,0,0));
+            g.FillEllipse(&shade,x-6,y-6,12,12);
+        }
+        Gdiplus::Pen glyph(Gdiplus::Color(188,16,16,16),1.3f);
+        if (id == 1) {
+            g.DrawLine(&glyph,x-3,y-3,x+3,y+3);
+            g.DrawLine(&glyph,x+3,y-3,x-3,y+3);
+        } else if (id == 2 || (GetKeyState(VK_MENU)&0x8000)) {
+            g.DrawLine(&glyph,x-3,y,x+3,y);
+            if (id==3) g.DrawLine(&glyph,x,y-3,x,y+3);
+        } else {
+            Gdiplus::SolidBrush ink(Gdiplus::Color(180,0,32,0));
+            for (int d : {-1,1}) {
+                int a = m_fullScreen ? 1 : 3, b = m_fullScreen ? -5 : 1;
+                Gdiplus::Point tri[] = {{x+d*a,y+d*a},{x-d*b,y+d*a},{x+d*a,y-d*b}};
+                g.FillPolygon(&ink,tri,3);
+            }
+        }
+    };
+    light(m_btnTrafficClose,colors::TrafficClose,1);
+    light(m_btnTrafficMin,colors::TrafficMin,2);
+    light(m_btnTrafficMax,colors::TrafficMax,3);
 
     // Sidebar Toggle Icon
     if (m_hoverSidebar) {
@@ -984,7 +1033,7 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
         Gdiplus::SolidBrush blueBrush(colors::AccentBlue);
         Gdiplus::StringFormat sfFar;
         sfFar.SetAlignment(Gdiplus::StringAlignmentFar);
-        g.DrawString(L"Clear History\x2026", -1, &clearFont, Gdiplus::RectF(14.0f, 172.0f, (float)(sbW - 28), 18.0f), &sfFar, &blueBrush);
+        g.DrawString(exchange::folder().empty() ? L"Clear History\x2026" : L"Clear Session Only", -1, &clearFont, Gdiplus::RectF(14.0f, 172.0f, (float)(sbW - 28), 18.0f), &sfFar, &blueBrush);
 
         int curY = 196;
         for (const auto& h : m_history) {
@@ -1301,11 +1350,7 @@ void Browser::onMouseMove(POINT pt) {
         return;
     }
 
-    m_hoverTraffic = 0;
-    if (PtInRect(&m_btnTrafficClose, pt)) m_hoverTraffic = 1;
-    else if (PtInRect(&m_btnTrafficMin, pt)) m_hoverTraffic = 2;
-    else if (PtInRect(&m_btnTrafficMax, pt)) m_hoverTraffic = 3;
-
+    m_hoverTraffic = lightAt(pt);
     m_hoverSidebar = PtInRect(&m_btnSidebarToggle, pt);
     m_hoverBack = PtInRect(&m_btnNavBack, pt);
     m_hoverForward = PtInRect(&m_btnNavForward, pt);
@@ -1331,17 +1376,9 @@ void Browser::onMouseMove(POINT pt) {
 }
 
 void Browser::onMouseDown(POINT pt) {
-    // Traffic lights
-    if (PtInRect(&m_btnTrafficClose, pt)) {
-        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
-        return;
-    }
-    if (PtInRect(&m_btnTrafficMin, pt)) {
-        ShowWindow(m_hwnd, SW_MINIMIZE);
-        return;
-    }
-    if (PtInRect(&m_btnTrafficMax, pt)) {
-        ShowWindow(m_hwnd, IsZoomed(m_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    if ((m_pressedLight = lightAt(pt))) {
+        SetCapture(m_hwnd);
+        InvalidateRect(m_hwnd,nullptr,FALSE);
         return;
     }
 
@@ -1576,6 +1613,7 @@ void Browser::onMouseDown(POINT pt) {
         }
         if (m_activeSidebarTab == SidebarTab::History && PtInRect(&m_btnClearHistoryRect, pt)) {
             m_history.clear();
+            if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
@@ -1630,7 +1668,49 @@ void Browser::onMouseDown(POINT pt) {
     }
 }
 
-void Browser::onMouseUp(POINT) {
+int Browser::lightAt(POINT pt) const {
+    int id = 0;
+    for (RECT r : {m_btnTrafficClose,m_btnTrafficMin,m_btnTrafficMax}) {
+        ++id;
+        InflateRect(&r, 3, 4);
+        if (PtInRect(&r,pt)) return id;
+    }
+    return 0;
+}
+
+void Browser::toggleFullScreen() {
+    if (m_fullScreen) {
+        m_fullScreen = false;
+        SetWindowLongPtrW(m_hwnd,GWL_STYLE,m_normalStyle);
+        SetWindowPlacement(m_hwnd,&m_normalPlacement);
+        SetWindowPos(m_hwnd,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);
+        return;
+    }
+    MONITORINFO info{sizeof(MONITORINFO)};
+    if (!GetMonitorInfoW(MonitorFromWindow(m_hwnd,MONITOR_DEFAULTTONEAREST),&info)
+        || !GetWindowPlacement(m_hwnd,&m_normalPlacement)) return;
+    m_normalStyle = GetWindowLongPtrW(m_hwnd,GWL_STYLE);
+    if (IsZoomed(m_hwnd)) ShowWindow(m_hwnd,SW_RESTORE);
+    m_fullScreen = true;
+    SetWindowLongPtrW(m_hwnd,GWL_STYLE,(m_normalStyle & ~WS_OVERLAPPEDWINDOW)|WS_POPUP);
+    auto r = info.rcMonitor;
+    SetWindowPos(m_hwnd,HWND_TOP,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECHANGED);
+}
+
+void Browser::onMouseUp(POINT pt) {
+    if (m_pressedLight) {
+        int id = m_pressedLight;
+        m_pressedLight = 0;
+        ReleaseCapture();
+        InvalidateRect(m_hwnd,nullptr,FALSE);
+        if (lightAt(pt)!=id) return;
+        if (id==1) PostMessageW(m_hwnd,WM_CLOSE,0,0);
+        else if (id==2) ShowWindow(m_hwnd,SW_MINIMIZE);
+        else if (!m_fullScreen && (GetKeyState(VK_MENU)&0x8000))
+            ShowWindow(m_hwnd,IsZoomed(m_hwnd)?SW_RESTORE:SW_MAXIMIZE);
+        else toggleFullScreen();
+        return;
+    }
     if (m_isDraggingSidebar) {
         m_isDraggingSidebar = false;
         ReleaseCapture();
@@ -1659,6 +1739,22 @@ bool Browser::onSetCursor() {
 }
 
 bool Browser::onKeyDown(WPARAM key) {
+    if (key==VK_F11 || (key==VK_ESCAPE && m_fullScreen)) { toggleFullScreen(); return true; }
+    if ((GetKeyState(VK_MENU)&0x8000) && m_activeTab<m_tabs.size() && m_tabs[m_activeTab].webView) {
+        if (key==VK_LEFT) { m_tabs[m_activeTab].webView->goBack(); return true; }
+        if (key==VK_RIGHT) { m_tabs[m_activeTab].webView->goForward(); return true; }
+    }
+    if (GetKeyState(VK_CONTROL)&0x8000) {
+        if (key=='M') { ShowWindow(m_hwnd,SW_MINIMIZE); return true; }
+        if (key=='S' && (GetKeyState(VK_SHIFT)&0x8000)) { toggleSidebar(); return true; }
+        size_t n=m_tabs.size();
+        if (n && key==VK_TAB) { selectTab((m_activeTab+((GetKeyState(VK_SHIFT)&0x8000)?n-1:1))%n); return true; }
+        if (n && key>='1' && key<='9') {
+            size_t idx=key=='9'?n-1:key-'1';
+            if (idx<n) selectTab(idx);
+            return true;
+        }
+    }
     if (GetKeyState(VK_CONTROL) & 0x8000) {
         if (key == 'T') {
             createTab(getDefaultTabUrl());
@@ -1675,7 +1771,7 @@ bool Browser::onKeyDown(WPARAM key) {
             return true;
         }
         if (key == 'L') {
-            POINT pt{ m_addressBarRect.left + 10, m_addressBarRect.top + 10 };
+            POINT pt{ (m_addressBarRect.left+m_addressBarRect.right)/2, m_addressBarRect.top + 10 };
             onMouseDown(pt);
             return true;
         }
@@ -1684,9 +1780,7 @@ bool Browser::onKeyDown(WPARAM key) {
 }
 
 bool Browser::isHitInteractive(POINT pt) const {
-    if (PtInRect(&m_btnTrafficClose, pt)) return true;
-    if (PtInRect(&m_btnTrafficMin, pt)) return true;
-    if (PtInRect(&m_btnTrafficMax, pt)) return true;
+    if (lightAt(pt)) return true;
     if (PtInRect(&m_btnSidebarToggle, pt)) return true;
     if (PtInRect(&m_btnNavBack, pt)) return true;
     if (PtInRect(&m_btnNavForward, pt)) return true;
