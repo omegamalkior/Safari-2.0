@@ -180,6 +180,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return (LRESULT)(safari::colors::light ? GetStockObject(WHITE_BRUSH) : s_editBrush);
     }
 
+    case WM_DPICHANGED: {
+        const auto* r=reinterpret_cast<const RECT*>(lParam);
+        if (!g_browser || !g_browser->fullScreen())
+            SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
+        safari::refreshWindowIcons(hwnd);
+        return 0;
+    }
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
         if (g_browser && safari::appearance==L"System") g_browser->refreshAppearance();
@@ -223,11 +230,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     safari::initGdiplus();
 
     // The shell and window both select their best DPI match from the executable.
-    auto loadCompass=[&](int n) {
-        return (HICON)LoadImageW(hInstance,MAKEINTRESOURCEW(101),IMAGE_ICON,n,n,LR_SHARED);
-    };
-    HICON hIconBig=loadCompass(GetSystemMetrics(SM_CXICON));
-    HICON hIconSmall=loadCompass(GetSystemMetrics(SM_CXSMICON));
+    safari::applyAppearance();
+    HICON hIconBig=safari::compassIcon(GetSystemMetrics(SM_CXICON),safari::colors::light);
+    HICON hIconSmall=safari::compassIcon(GetSystemMetrics(SM_CXSMICON),safari::colors::light);
 
     WNDCLASSEXW wc = { sizeof(WNDCLASSEXW) };
     wc.lpfnWndProc = WndProc;
@@ -256,8 +261,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 1;
     }
 
-    if (hIconBig) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hIconBig);
-    if (hIconSmall) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIconSmall);
+    safari::refreshWindowIcons(hwnd);
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);

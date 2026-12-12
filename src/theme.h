@@ -3,6 +3,18 @@
 #include <string>
 namespace safari {
 inline std::wstring appearance = L"System";
+inline constexpr int compassResource(bool light) { return light ? 101 : 102; }
+inline HICON compassIcon(int size, bool light) {
+    return (HICON)LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(compassResource(light)),
+        IMAGE_ICON,size,size,LR_SHARED);
+}
+inline void refreshWindowIcons(HWND hwnd) {
+    UINT dpi=GetDpiForWindow(hwnd);
+    auto big=compassIcon(GetSystemMetricsForDpi(SM_CXICON,dpi),colors::light);
+    auto small=compassIcon(GetSystemMetricsForDpi(SM_CXSMICON,dpi),colors::light);
+    if (big) SendMessageW(hwnd,WM_SETICON,ICON_BIG,(LPARAM)big);
+    if (small) SendMessageW(hwnd,WM_SETICON,ICON_SMALL,(LPARAM)small);
+}
 inline void applyAppearance() {
     DWORD value=0, bytes=sizeof(value);
     if (appearance==L"System")

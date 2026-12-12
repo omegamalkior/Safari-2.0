@@ -6,7 +6,7 @@ Independent of Apple. Native Safari iCloud sync is currently unavailable.
 
 ## Experimental Windows branch
 
-This branch includes a Light, Dark and System appearance selector in Settings > General. It follows Windows by default and manual choices last for the session. The sidebar uses the full height of the window. Its title menu switches between History, Bookmarks and Reading List. The tab strip disappears with a single tab. The executable includes a Windows icon family in 16 sizes. This is an independent design, with no Apple signing or endorsement.
+This branch includes a Light, Dark and System appearance selector in Settings > General. It follows Windows by default and manual choices last for the session. The sidebar uses the full height of the window. Its title menu switches between History, Bookmarks and Reading List. The tab strip disappears with a single tab. The running window uses white and silver-white circular icon rims in Light and Dark mode. System follows Windows. Both icon groups contain 16 sizes. Pinned shortcuts can retain a cached, static icon. The two standalone choices are [Light](resources/app.ico) and [Dark](resources/app-dark.ico). This is an independent design, with no Apple signing or endorsement.
 
 ### Multi-device visits through iCloud Drive
 
@@ -41,15 +41,26 @@ To prepare a return ZIP, repeat the merge with --export followed by a new output
 
 A selected device file such as s2-win-desk.tsv may also be passed in place of a ZIP to prepare a return import. The folder and inputs must be dedicated to a single profile. Avoid storing these files in Git.
 
+### Testing iCloud Drive before signing the companion
+
+The [transport drill](tools/DRIVE-TEST.md) checks only synthetic files. It never searches for iCloud or opens a browser profile.
+
 ### Headless checks
 
 ~~~powershell
 py -3.13 -B tools/test_history.py
+py -3.13 -B tools/test_probe.py
+clang++ -std=c++20 -static -DNOMINMAX tools/test_replication.cpp -o test_replication.exe
+py -3.13 -B tools/test_replication.py ./test_replication.exe
+clang++ -std=c++20 -static -DNOMINMAX tools/test_merge.cpp -o test_merge.exe
+./test_merge.exe
 clang++ -std=c++20 -static -DNOMINMAX tools/test_drive.cpp -o test_drive.exe
 node tools/test_drive.mjs ./test_drive.exe
 windres -I resources resources/browser.rc -O coff -o icon.o
 clang++ -std=c++20 -static tools/test_icon.cpp icon.o -o test_icon.exe -luser32 -lgdi32
 ./test_icon.exe
+clang++ -std=c++20 -static -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 tools/test_appearance.cpp icon.o -o test_appearance.exe -luser32 -lgdi32 -ladvapi32
+./test_appearance.exe
 clang++ -std=c++20 -static -DNOMINMAX tools/test_exchange.cpp -o test_exchange.exe
 py -3.13 -B tools/test_native.py .\test_exchange.exe
 ~~~

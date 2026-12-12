@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 #include <future>
-#include "drive.h"
+#include "visit_merge.h"
 #include <memory>
 #include "webkit_host.h"
 #include "downloads.h"
@@ -40,14 +40,6 @@ struct ReadingItem {
     std::wstring url;
     std::wstring domain;
     std::wstring excerpt;
-};
-
-struct HistoryItem {
-    std::wstring title;
-    std::wstring url;
-    std::wstring domain;
-    SYSTEMTIME time;
-    long long stamp = 0;
 };
 
 class Browser {

@@ -211,7 +211,7 @@ inline std::string getDownloadsPageHtml() {
   <div class="header">
     <div class="header-left">
       <img class="header-logo" src="data:image/png;base64,)HTML";
-    html += getChronosLogoBase64();
+    html += colors::light ? compassLight() : compassDark();
     html += R"HTML(" alt="Safari 2.0 Logo">
       <h1>Downloads</h1>
     </div>

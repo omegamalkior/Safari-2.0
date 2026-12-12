@@ -48,7 +48,7 @@ inline std::string getStartPageHtml() {
 <div class="container">
   <div class="app-header">
     <img class="chronos-logo" src="data:image/png;base64,)HTML";
-    html += getChronosLogoBase64();
+    html += colors::light ? compassLight() : compassDark();
     html += R"HTML(" alt="Safari 2.0 Logo">
     <h1 class="app-title">Safari 2.0</h1>
     <div class="app-sub">Apple WebKit Engine</div>

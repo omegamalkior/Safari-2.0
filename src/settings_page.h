@@ -146,7 +146,7 @@ inline std::string getSettingsPageHtml(const BrowserSettings& s = BrowserSetting
   <!-- Brand Header -->
   <div class="app-banner">
     <img src="data:image/png;base64,)HTML";
-    html += getChronosLogoBase64();
+    html += colors::light ? compassLight() : compassDark();
     html += R"HTML(" alt="Logo">
     <div class="app-banner-info">
       <h2>Safari 2.0</h2>

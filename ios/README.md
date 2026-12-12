@@ -34,7 +34,7 @@ py -3.13 tools/history.py C:\Test\Local "$env:SAFARI2_DRIVE_DIR\s2-win-desk1.tsv
 
 ## Limits
 
-Windows checks for changes every three seconds, subject to iCloud delivery. Newer timestamps take precedence. Partial lines wait for another update. Windows retries a bounded in-memory queue while running. Unsent visits can be lost on exit or beyond 512 pending entries. A warning in the History heading indicates a folder or write problem. The reader supports 64 files, 32 MiB per file, 32 MiB per poll and 100,000 distinct links. The iOS viewer uses the last 512 KiB and up to 500 complete rows per feed. No retention service runs. Closing the application stops polling. Older devices, unloaded cloud files, denied tab access and suspended extensions may cause gaps.
+Windows checks for changes every three seconds, subject to iCloud delivery. Every twentieth poll it rechecks unchanged files in case an identical timestamp and length hide a replacement. Newer timestamps take precedence. Partial lines wait for another update. Windows retries a bounded in-memory queue while running. Unsent visits can be lost on exit or beyond 512 pending entries. A warning in the History heading indicates a folder or write problem. The reader supports 64 files, 32 MiB per file, 32 MiB per poll and 100,000 distinct links. The iOS viewer uses the last 512 KiB and up to 500 complete rows per feed. No retention service runs. Closing the application stops polling. Older devices, unloaded cloud files, denied tab access and suspended extensions may cause gaps.
 
 ## Apple references
 

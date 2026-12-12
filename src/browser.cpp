@@ -63,7 +63,6 @@ void Browser::initData() {
 bool Browser::initialize(HWND hwnd) {
     m_hwnd = hwnd;
     m_dpi = GetDpiForWindow(hwnd);
-    applyAppearance();
     initData();
 
     // Hook downloads listener
@@ -558,6 +557,7 @@ void Browser::recordHistory(const std::wstring& title, const std::wstring& url) 
 
 void Browser::refreshAppearance() {
     applyAppearance();
+    refreshWindowIcons(m_hwnd);
     InvalidateRect(m_hwnd,nullptr,FALSE);
     if (m_hwndDownloadsPopup) InvalidateRect(m_hwndDownloadsPopup,nullptr,FALSE);
     for (auto& tab : m_tabs) {
@@ -587,35 +587,14 @@ void Browser::mergeDrive(drive::Batch batch) {
     m_unavailable=batch.unavailable;
     for (auto& row: batch.unsent) if (m_pending.size()<512) m_pending.push_back(std::move(row));
     auto ctx=WebKitHost::instance().context();
-    size_t shown=0;
-    for (const auto& [stamp,url] : batch.visits) {
-        if (stamp<=m_cleared) continue;
+    const auto shown=mergeVisits(m_history,batch.visits,m_cleared,[ctx](const std::string& url) {
         if (ctx) {
             if (auto link=WKStringCreateWithUTF8CString(url.c_str())) {
                 WKContextAddVisitedLink(ctx,link);
                 WKRelease(link);
             }
         }
-        if (shown>=200 || (m_history.size()>=200 && stamp<=m_history.back().stamp)) continue;
-        HistoryItem item{};
-        item.stamp=stamp;
-        item.url=toUtf16(url);
-        if (item.url.empty()) continue;
-        auto it=std::find_if(m_history.begin(),m_history.end(),[&](const auto& h){return h.url==item.url;});
-        if (it!=m_history.end() && it->stamp>=stamp) continue;
-        item.domain=extractDomain(item.url);
-        item.title=item.domain;
-        ULARGE_INTEGER ticks{};
-        ticks.QuadPart=116444736000000000ULL+stamp*10ULL;
-        FILETIME utc{ticks.LowPart,ticks.HighPart},local{};
-        if (!FileTimeToLocalFileTime(&utc,&local) || !FileTimeToSystemTime(&local,&item.time)) continue;
-        if (it!=m_history.end()) m_history.erase(it);
-        auto pos=std::lower_bound(m_history.begin(),m_history.end(),stamp,
-            [](const auto& h,long long t){return h.stamp>t;});
-        m_history.insert(pos,std::move(item));
-        if (m_history.size()>200) m_history.pop_back();
-        ++shown;
-    }
+    });
     if (shown || before!=m_unavailable) InvalidateRect(m_hwnd,nullptr,FALSE);
 }
 

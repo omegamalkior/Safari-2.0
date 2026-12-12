@@ -29,7 +29,7 @@ struct Config {
     static Config load() {
         Config c{env(L"SAFARI2_DRIVE_DIR"),env(L"SAFARI2_DRIVE_WRITER")};
         if (!c.root.is_absolute()) return {};
-        if (!identifier(c.writer)) c.writer.clear();
+        if (!identifier(c.writer) || c.writer.size()>60) c.writer.clear();
         return c;
     }
 };
@@ -40,6 +40,7 @@ struct Batch {
 };
 class Reader {
     std::map<std::string,long long> latest;
+    unsigned ticks=0;
     std::map<fs::path,std::pair<fs::file_time_type,uintmax_t>> versions;
 public:
     Batch poll(Config config, Rows pending={}) {
@@ -47,7 +48,9 @@ public:
         std::error_code ec;
         auto dir=config.root;
         if (!dir.is_absolute() || !fs::is_directory(dir,ec)) return {{},std::move(pending),true};
-        if (!pending.empty() && identifier(config.writer)) {
+        if (!pending.empty() && (!identifier(config.writer) || config.writer.size()>60))
+            return {{},std::move(pending),true};
+        if (!pending.empty()) {
             auto path=dir/(L"s2-win-"+config.writer+L".tsv");
             auto status=fs::symlink_status(path,ec);
             std::string payload;
@@ -64,6 +67,10 @@ public:
             out.unavailable=!out.unsent.empty();
         }
         ec.clear();
+        // A cloud provider may replace a file while preserving both size and mtime.
+        // Periodically invalidate the metadata cache without losing visit high-water marks.
+        if (++ticks>=20) { versions.clear(); ticks=0; }
+        std::map<std::string,long long> changed;
         auto upper=now()+86400000000LL;
         size_t budget=exchange::limit;
         int count=0;
@@ -102,12 +109,14 @@ public:
                 if (latest.size()>=100000 && !latest.contains(key)) {out.unavailable=true; continue;}
                 if (latest[key]<t) {
                     latest[key]=t;
-                    out.visits.emplace_back(t,key);
+                    changed[key]=t;
                 }
             }
             if (input.empty()) versions[p]=version;
         }
         if (ec) out.unavailable=true;
+        out.visits.reserve(changed.size());
+        for (const auto& [url,stamp] : changed) out.visits.emplace_back(stamp,url);
         std::sort(out.visits.rbegin(),out.visits.rend());
         return out;
     }
