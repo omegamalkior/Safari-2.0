@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Safari 2.0 History Companion",
+  "version": "0.1.0",
+  "description": "Optionally share completed, non-private web visits with your own iCloud Drive.",
+  "permissions": ["tabs", "nativeMessaging"],
+  "background": {"scripts":["background.js"],"persistent":false}
+}

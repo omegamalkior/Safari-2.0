@@ -5,7 +5,7 @@
 #include <WebKit/WKPage.h>
 #include <WebKit/WKContext.h>
 #include <WebKit/WKContextHistoryClient.h>
-#include "history_exchange.h"
+#include "drive.h"
 #include <WebKit/WKPageGroup.h>
 #include <WebKit/WKPageConfigurationRef.h>
 #include <WebKit/WKPreferencesRef.h>
@@ -72,7 +72,7 @@ bool WebKitHost::initialize() {
 
     m_context = WKContextCreateWithConfiguration(nullptr);
     if (!m_context) return false;
-    if (!exchange::folder().empty()) {
+    if (!exchange::folder().empty() || !drive::Config::load().root.empty()) {
         WKContextHistoryClientV0 history{};
         history.populateVisitedLinks = [](WKContextRef ctx, const void*) {
             exchange::read([ctx](long long, const std::string& url) {
@@ -654,7 +654,9 @@ void WebView::didFinishNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const v
     self->m_isLoading = false;
     if (self->onLoadingChanged) self->onLoadingChanged(false);
     if (self->onTitleChanged) self->onTitleChanged(self->title());
-    if (self->onUrlChanged) self->onUrlChanged(self->url());
+    const auto completed=self->url();
+    if (self->onVisitFinished) self->onVisitFinished(completed);
+    if (self->onUrlChanged) self->onUrlChanged(completed);
     if (self->onNavStateChanged) self->onNavStateChanged();
 }
 

@@ -5,6 +5,8 @@
 #include <gdiplus.h>
 #include <string>
 #include <vector>
+#include <future>
+#include "drive.h"
 #include <memory>
 #include "webkit_host.h"
 #include "downloads.h"
@@ -45,6 +47,7 @@ struct HistoryItem {
     std::wstring url;
     std::wstring domain;
     SYSTEMTIME time;
+    long long stamp = 0;
 };
 
 class Browser {
@@ -77,6 +80,17 @@ public:
     bool isHitInteractive(POINT pt) const;
     bool onSetCursor();
     void onProgressTimer();
+    void pollDrive();
+    void refreshAppearance();
+    void searchChanged(HWND input);
+    bool matches(const std::wstring& title,const std::wstring& url) const {
+        if (m_sidebarSearchQuery.empty()) return true;
+        auto contains=[&](const std::wstring& text) {
+            return FindNLSStringEx(LOCALE_NAME_INVARIANT,FIND_FROMSTART|NORM_IGNORECASE,
+                text.c_str(),-1,m_sidebarSearchQuery.c_str(),-1,nullptr,nullptr,nullptr,0)>=0;
+        };
+        return contains(title) || contains(url);
+    }
     HWND window() const { return m_hwnd; }
     HWND activeWebViewHwnd() const;
 
@@ -101,6 +115,13 @@ private:
     std::vector<BookmarkItem> m_bookmarks;
     std::vector<ReadingItem> m_readingList;
     std::vector<HistoryItem> m_history;
+    drive::Config m_drive = drive::Config::load();
+    std::shared_ptr<drive::Reader> m_reader = std::make_shared<drive::Reader>();
+    std::future<drive::Batch> m_poll;
+    drive::Rows m_pending;
+    long long m_cleared = 0;
+    bool m_unavailable = false;
+    void mergeDrive(drive::Batch batch);
 
     // Hit test regions
     RECT m_btnTrafficClose{};
@@ -165,7 +186,7 @@ private:
     std::wstring getDefaultTabUrl() const;
 
     // Sidebar state
-    int m_sidebarWidth = 320;
+    int m_sidebarWidth = 250;
     bool m_isDraggingSidebar = false;
     POINT m_lastMousePos{};
     RECT m_sidebarSplitterRect{};

@@ -1,6 +1,7 @@
 #include "browser.h"
 #include "history_exchange.h"
 #include <WebKit/WKContext.h>
+#include <WebKit/WKString.h>
 #include <map>
 #include "gfx.h"
 #include "util.h"
@@ -19,6 +20,20 @@ namespace safari {
 Browser::Browser() = default;
 
 Browser::~Browser() {
+    if (m_editSidebarSearch && IsWindow(m_editSidebarSearch)) {
+        SetWindowLongPtrW(m_editSidebarSearch,GWLP_WNDPROC,(LONG_PTR)m_origSearchProc);
+        DestroyWindow(m_editSidebarSearch);
+    }
+    KillTimer(m_hwnd,2003);
+    if (m_poll.valid()) {
+        try {
+            auto batch=m_poll.get();
+            m_pending.insert(m_pending.end(),batch.unsent.begin(),batch.unsent.end());
+        } catch (...) {}
+    }
+    if (!m_pending.empty()) {
+        try { m_reader->poll(m_drive,std::move(m_pending)); } catch (...) {}
+    }
     if (m_hwndDownloadsPopup && IsWindow(m_hwndDownloadsPopup)) {
         DestroyWindow(m_hwndDownloadsPopup);
         m_hwndDownloadsPopup = nullptr;
@@ -48,6 +63,7 @@ void Browser::initData() {
 bool Browser::initialize(HWND hwnd) {
     m_hwnd = hwnd;
     m_dpi = GetDpiForWindow(hwnd);
+    applyAppearance();
     initData();
 
     // Hook downloads listener
@@ -106,6 +122,14 @@ bool Browser::initialize(HWND hwnd) {
     SendMessageW(m_editAddress, WM_SETFONT, (WPARAM)hFont, TRUE);
 
     // Initial Tab with Chronos Start Page or command-line URL
+    m_editSidebarSearch=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_AUTOHSCROLL,
+        36,92,150,20,hwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if (m_editSidebarSearch) {
+        SetWindowLongPtrW(m_editSidebarSearch,GWLP_USERDATA,(LONG_PTR)this);
+        m_origSearchProc=(WNDPROC)SetWindowLongPtrW(m_editSidebarSearch,GWLP_WNDPROC,(LONG_PTR)searchSubclassProc);
+        SendMessageW(m_editSidebarSearch,WM_SETFONT,(WPARAM)hFont,FALSE);
+        SendMessageW(m_editSidebarSearch,EM_SETLIMITTEXT,256,0);
+    }
     int nArgs = 0;
     LPWSTR* szArgList = CommandLineToArgvW(GetCommandLineW(), &nArgs);
     std::wstring initialUrl = L"chronos:start";
@@ -125,6 +149,7 @@ bool Browser::initialize(HWND hwnd) {
     for (auto& [time,url] : ordered) {
         if (m_history.size()>=200) break;
         HistoryItem item{};
+        item.stamp=time;
         item.url=toUtf16(url);
         item.domain=extractDomain(item.url);
         item.title=item.domain;
@@ -135,6 +160,10 @@ bool Browser::initialize(HWND hwnd) {
             m_history.push_back(item);
     }
     createTab(initialUrl);
+    if (!m_drive.root.empty()) {
+        SetTimer(m_hwnd,2003,3000,nullptr);
+        pollDrive();
+    }
     handleResize();
     return true;
 }
@@ -205,10 +234,15 @@ void Browser::createTab(const std::wstring& url) {
                 return;
             }
             m_tabs[idx].url = newUrl;
-            if (isWebUrl(newUrl)) {
-                recordHistory(m_tabs[idx].title, newUrl);
-            }
             InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+    };
+
+    viewPtr->onVisitFinished = [this, viewPtr](const std::wstring& completed) {
+        int idx=findTabIndex(viewPtr);
+        if (idx>=0 && isWebUrl(completed) && exchange::web(toUtf8(completed))) {
+            recordHistory(m_tabs[idx].title,completed);
+            InvalidateRect(m_hwnd,nullptr,FALSE);
         }
     };
 
@@ -397,7 +431,10 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
             val = query.substr(vPos + 5);
         }
 
-        if (key == L"showFullUrl") {
+        if (key==L"appearance" && (val==L"Light" || val==L"Dark" || val==L"System")) {
+            appearance=val;
+            refreshAppearance();
+        } else if (key == L"showFullUrl") {
             m_settings.showFullUrl = (val == L"true");
             InvalidateRect(m_hwnd, &m_addressBarRect, FALSE);
         } else if (key == L"searchEngine") {
@@ -447,7 +484,7 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         return;
     }
     if (target == L"chronos:clear_all_data" || target == L"safari:clear_all_data") {
-        m_history.clear();
+        m_history.clear(); m_cleared=drive::now();
         if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
         DownloadsManager::instance().clearCompleted();
         m_tabs[tabIdx].webView->loadHtml(getSettingsPageHtml(m_settings), "chronos:settings#privacy");
@@ -495,15 +532,91 @@ void Browser::navigate(const std::wstring& input) {
 }
 
 void Browser::recordHistory(const std::wstring& title, const std::wstring& url) {
-    exchange::record(toUtf8(url));
-    HistoryItem item;
+    auto utf8=toUtf8(url);
+    exchange::record(utf8);
+    if (auto ctx=WebKitHost::instance().context()) {
+        if (auto link=WKStringCreateWithUTF8CString(utf8.c_str())) {
+            WKContextAddVisitedLink(ctx,link);
+            WKRelease(link);
+        }
+    }
+    HistoryItem item{};
+    item.stamp=drive::now();
+    if (!m_drive.writer.empty() && exchange::web(utf8)) {
+        if (m_pending.size()<512) m_pending.emplace_back(item.stamp,utf8);
+        else m_unavailable=true;
+    }
     item.title = title.empty() ? extractDomain(url) : title;
     item.url = url;
     item.domain = extractDomain(url);
     GetLocalTime(&item.time);
 
+    std::erase_if(m_history,[&](const HistoryItem& prior){ return prior.url==url; });
     m_history.insert(m_history.begin(), item);
     if (m_history.size() > 200) m_history.pop_back();
+}
+
+void Browser::refreshAppearance() {
+    applyAppearance();
+    InvalidateRect(m_hwnd,nullptr,FALSE);
+    if (m_hwndDownloadsPopup) InvalidateRect(m_hwndDownloadsPopup,nullptr,FALSE);
+    for (auto& tab : m_tabs) {
+        if (!tab.webView) continue;
+        if (tab.url==L"chronos:start") tab.webView->loadHtml(getStartPageHtml(),"chronos:start");
+        if (tab.url==L"chronos:downloads") tab.webView->loadHtml(getDownloadsPageHtml(),"chronos:downloads");
+    }
+}
+
+void Browser::pollDrive() {
+    if (m_drive.root.empty()) return;
+    try {
+        if (m_poll.valid()) {
+            if (m_poll.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+            mergeDrive(m_poll.get());
+        }
+        auto reader=m_reader;
+        m_poll=std::async(std::launch::async,[reader,config=m_drive,pending=m_pending]() mutable {
+            return reader->poll(config,std::move(pending));
+        });
+        m_pending.clear();
+    } catch (...) { m_unavailable=true; }
+}
+
+void Browser::mergeDrive(drive::Batch batch) {
+    const bool before=m_unavailable;
+    m_unavailable=batch.unavailable;
+    for (auto& row: batch.unsent) if (m_pending.size()<512) m_pending.push_back(std::move(row));
+    auto ctx=WebKitHost::instance().context();
+    size_t shown=0;
+    for (const auto& [stamp,url] : batch.visits) {
+        if (stamp<=m_cleared) continue;
+        if (ctx) {
+            if (auto link=WKStringCreateWithUTF8CString(url.c_str())) {
+                WKContextAddVisitedLink(ctx,link);
+                WKRelease(link);
+            }
+        }
+        if (shown>=200 || (m_history.size()>=200 && stamp<=m_history.back().stamp)) continue;
+        HistoryItem item{};
+        item.stamp=stamp;
+        item.url=toUtf16(url);
+        if (item.url.empty()) continue;
+        auto it=std::find_if(m_history.begin(),m_history.end(),[&](const auto& h){return h.url==item.url;});
+        if (it!=m_history.end() && it->stamp>=stamp) continue;
+        item.domain=extractDomain(item.url);
+        item.title=item.domain;
+        ULARGE_INTEGER ticks{};
+        ticks.QuadPart=116444736000000000ULL+stamp*10ULL;
+        FILETIME utc{ticks.LowPart,ticks.HighPart},local{};
+        if (!FileTimeToLocalFileTime(&utc,&local) || !FileTimeToSystemTime(&local,&item.time)) continue;
+        if (it!=m_history.end()) m_history.erase(it);
+        auto pos=std::lower_bound(m_history.begin(),m_history.end(),stamp,
+            [](const auto& h,long long t){return h.stamp>t;});
+        m_history.insert(pos,std::move(item));
+        if (m_history.size()>200) m_history.pop_back();
+        ++shown;
+    }
+    if (shown || before!=m_unavailable) InvalidateRect(m_hwnd,nullptr,FALSE);
 }
 
 void Browser::toggleSidebar() {
@@ -540,8 +653,13 @@ void Browser::handleResize() {
     int width = client.right - client.left;
     int height = client.bottom - client.top;
 
+    if (width>0) m_sidebarWidth=std::min(m_sidebarWidth,std::max(228,width-470));
     int sidebarWidth = m_sidebarOpen ? m_sidebarWidth : 0;
-    int topChromeHeight = 86; // Toolbar 50px + Tab bar 36px
+    if (m_editSidebarSearch) {
+        if (!m_sidebarOpen) ShowWindow(m_editSidebarSearch,SW_HIDE);
+        else SetWindowPos(m_editSidebarSearch,HWND_TOP,36,92,m_sidebarWidth-62,20,SWP_NOACTIVATE);
+    }
+    int topChromeHeight = m_tabs.size()>1 ? 86 : 50;
 
     RECT webRect{
         sidebarWidth,
@@ -568,16 +686,16 @@ void Browser::updateLayout() {
     m_btnTrafficMin   = RECT{ 32, 18, 44, 30 };
     m_btnTrafficMax   = RECT{ 50, 18, 62, 30 };
 
-    // Sidebar Toggle
-    m_btnSidebarToggle = RECT{ 74, 10, 106, 42 };
-
-    // Back / Forward Nav
-    m_btnNavBack    = RECT{ 114, 12, 142, 40 };
-    m_btnNavForward = RECT{ 144, 12, 172, 40 };
-
-    // Address Bar
-    int addrWidth = std::clamp(width - 480, 360, 640);
-    int addrLeft = (width - addrWidth) / 2;
+    const int left=m_sidebarOpen ? m_sidebarWidth : 0;
+    const int toggle=m_sidebarOpen ? left-46 : 78;
+    m_btnSidebarToggle={toggle,9,toggle+34,41};
+    const int nav=m_sidebarOpen ? left+10 : 134;
+    m_btnNavBack={nav,9,nav+32,41};
+    m_btnNavForward={nav+32,9,nav+64,41};
+    const int available=width-left;
+    int addrWidth=std::max(90,std::min(available/2,width-168-nav-78));
+    int addrLeft=std::max(nav+76,left+(available-addrWidth)/2);
+    addrLeft=std::min(addrLeft,width-158-addrWidth);
     m_addressBarRect = RECT{ addrLeft, 9, addrLeft + addrWidth, 43 };
     m_btnFormat = RECT{ m_addressBarRect.left + 4, 11, m_addressBarRect.left + 32, 39 };
     m_btnReload = RECT{ m_addressBarRect.right - 32, 11, m_addressBarRect.right - 4, 39 };
@@ -599,12 +717,13 @@ void Browser::updateLayout() {
     m_tabCloseRects.clear();
 
     size_t count = m_tabs.size();
-    if (count > 0) {
-        int availWidth = width - 60;
+    m_btnNewTabInBar={};
+    if (count > 1) {
+        int availWidth = width - left - 60;
         int maxTabW = 240;
         int minTabW = 120;
         int tabW = std::clamp((availWidth - (int)(count - 1) * 4) / (int)count, minTabW, maxTabW);
-        int curX = 12;
+        int curX = left+12;
 
         for (size_t i = 0; i < count; ++i) {
             RECT tr{ curX, 52, curX + tabW, 83 };
@@ -620,16 +739,14 @@ void Browser::updateLayout() {
     // Sidebar Rectangles
     if (m_sidebarOpen) {
         int sbW = m_sidebarWidth;
-        m_sidebarRect = RECT{ 0, 86, sbW, height };
-        m_sidebarSplitterRect = RECT{ sbW - 4, 86, sbW + 4, height };
+        m_sidebarRect = RECT{ 0, 0, sbW, height };
+        m_sidebarSplitterRect = RECT{ sbW - 4, 0, sbW + 4, height };
 
-        int totalSegW = sbW - 24;
-        int segW = (totalSegW - 8) / 3;
-        m_segBookmarksRect = RECT{ 12, 96, 14 + segW + 2, 126 };
-        m_segReadingRect   = RECT{ 14 + segW + 2, 96, 14 + segW * 2 + 4, 126 };
-        m_segHistoryRect   = RECT{ 14 + segW * 2 + 4, 96, sbW - 12, 126 };
-        m_sidebarSearchRect = RECT{ 12, 132, sbW - 12, 162 };
-        m_btnClearHistoryRect = RECT{ sbW - 110, 168, sbW - 14, 192 };
+        m_segBookmarksRect={10,50,40,80};
+        m_segReadingRect={40,50,sbW-40,80};
+        m_segHistoryRect={sbW-40,50,sbW-10,80};
+        m_sidebarSearchRect={12,88,sbW-12,116};
+        m_btnClearHistoryRect={sbW-130,120,sbW-10,146};
         m_btnSettings = RECT{ 12, height - 44, sbW - 12, height - 10 };
     } else {
         m_sidebarRect = {};
@@ -661,7 +778,7 @@ void Browser::paint(HDC hdc) {
     g.FillRectangle(&bgBrush, 0, 0, width, height);
 
     paintTopChrome(g, width);
-    paintTabBar(g);
+    if (m_tabs.size()>1) paintTabBar(g);
 
     if (m_sidebarOpen) {
         paintSidebar(g, height);
@@ -676,11 +793,26 @@ void Browser::paint(HDC hdc) {
 void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
     // Top Chrome Background
     Gdiplus::SolidBrush chromeBrush(colors::ChromeBg);
-    g.FillRectangle(&chromeBrush, 0, 0, width, 86);
-
-    Gdiplus::Pen borderPen(colors::ChromeBorder, 1.0f);
-    g.DrawLine(&borderPen, 0, 85, (int)width, 85);
-
+    int barH=m_tabs.size()>1?86:50;
+    g.FillRectangle(&chromeBrush,0,0,width,barH);
+    if (m_sidebarOpen) {
+        Gdiplus::SolidBrush edge(colors::SidebarBg);
+        g.FillRectangle(&edge,0,0,m_sidebarWidth,50);
+    }
+    Gdiplus::Pen borderPen(colors::ChromeBorder,1.0f);
+    g.DrawLine(&borderPen,0,barH-1,width,barH-1);
+    auto capsule=[&](int x,int w){
+        Gdiplus::RectF box(float(x),9.f,float(w),32.f);
+        Gdiplus::LinearGradientBrush shine(box,
+            colors::light?Gdiplus::Color(250,255,255,255):Gdiplus::Color(238,71,71,76),
+            colors::light?Gdiplus::Color(230,243,243,245):Gdiplus::Color(238,50,50,55),90.f);
+        fillRoundedRect(g,shine,box,16);
+        Gdiplus::Pen rim(colors::light?Gdiplus::Color(30,0,0,0):Gdiplus::Color(38,255,255,255),1.f);
+        drawRoundedRect(g,rim,box,16);
+    };
+    capsule(m_btnSidebarToggle.left-5,44);
+    capsule(m_btnNavBack.left,64);
+    capsule(width-114,106);
     const bool active = GetActiveWindow() == m_hwnd || m_hoverTraffic;
     auto light = [&](RECT r, Gdiplus::Color color, int id) {
         const int x = int(r.left)+6, y = int(r.top)+6;
@@ -715,24 +847,19 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
 
     // Sidebar Toggle Icon
     if (m_hoverSidebar) {
-        Gdiplus::SolidBrush hoverBg(Gdiplus::Color(255, 48, 48, 54));
+        Gdiplus::SolidBrush hoverBg(colors::ChromeBorder);
         fillRoundedRect(g, hoverBg, Gdiplus::RectF((float)m_btnSidebarToggle.left, (float)m_btnSidebarToggle.top, 32.0f, 32.0f), 6.0f);
     }
     Gdiplus::Pen iconPen(m_hoverSidebar ? colors::TextPrimary : colors::TextSecondary, 1.5f);
     g.DrawRectangle(&iconPen, (int)m_btnSidebarToggle.left + 7, (int)m_btnSidebarToggle.top + 9, 18, 14);
     g.DrawLine(&iconPen, (int)m_btnSidebarToggle.left + 13, (int)m_btnSidebarToggle.top + 9, (int)m_btnSidebarToggle.left + 13, (int)m_btnSidebarToggle.top + 23);
 
-    // Back / Forward Capsule
-    Gdiplus::SolidBrush navBg(colors::AddressBg);
-    fillRoundedRect(g, navBg, Gdiplus::RectF(112.0f, 12.0f, 60.0f, 26.0f), 6.0f);
-
-    Gdiplus::Pen navPen(m_hoverBack ? colors::TextPrimary : colors::TextSecondary, 1.8f);
-    Gdiplus::PointF backPts[3] = { { 130.0f, 20.0f }, { 124.0f, 25.0f }, { 130.0f, 30.0f } };
-    g.DrawLines(&navPen, backPts, 3);
-
-    Gdiplus::Pen fwdPen(m_hoverForward ? colors::TextPrimary : colors::TextSecondary, 1.8f);
-    Gdiplus::PointF fwdPts[3] = { { 152.0f, 20.0f }, { 158.0f, 25.0f }, { 152.0f, 30.0f } };
-    g.DrawLines(&fwdPen, fwdPts, 3);
+    int nav=m_btnNavBack.left;
+    Gdiplus::Pen back(colors::TextPrimary,1.55f),forward(colors::TextSecondary,1.55f);
+    Gdiplus::Point a[]={{nav+18,19},{nav+12,25},{nav+18,31}};
+    Gdiplus::Point b[]={{nav+45,19},{nav+51,25},{nav+45,31}};
+    g.DrawLines(&back,a,3); g.DrawLines(&forward,b,3);
+    g.DrawLine(&borderPen,nav+32,18,nav+32,32);
 
     // Smart Search Field (Address Bar)
     Gdiplus::RectF addrRectF(
@@ -740,29 +867,10 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
         (float)(m_addressBarRect.right - m_addressBarRect.left),
         (float)(m_addressBarRect.bottom - m_addressBarRect.top));
 
-    Gdiplus::SolidBrush addrBrush(colors::AddressBg);
-    fillRoundedRect(g, addrBrush, addrRectF, 8.0f);
-
-    Gdiplus::Pen addrBorder(colors::AddressBorder, 1.0f);
-    drawRoundedRect(g, addrBorder, addrRectF, 8.0f);
-
-    // aA Format Button
-    if (m_hoverFormat) {
-        Gdiplus::SolidBrush hoverFmt(Gdiplus::Color(255, 54, 54, 60));
-        fillRoundedRect(g, hoverFmt, Gdiplus::RectF((float)m_btnFormat.left, (float)m_btnFormat.top, (float)(m_btnFormat.right - m_btnFormat.left), (float)(m_btnFormat.bottom - m_btnFormat.top)), 5.0f);
-    }
-    Gdiplus::Font fontSmall(L"Segoe UI Variable Text", 9.5f, Gdiplus::FontStyleBold);
-    Gdiplus::SolidBrush textFormat(m_hoverFormat ? colors::TextPrimary : colors::TextSecondary);
-    Gdiplus::StringFormat fmtCenter;
-    fmtCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
-    fmtCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    g.DrawString(L"aA", -1, &fontSmall, Gdiplus::RectF((float)m_btnFormat.left, (float)m_btnFormat.top, (float)(m_btnFormat.right - m_btnFormat.left), (float)(m_btnFormat.bottom - m_btnFormat.top)), &fmtCenter, &textFormat);
-
-    // Padlock Icon
-    Gdiplus::Pen lockPen(colors::TextMuted, 1.4f);
-    g.DrawRectangle(&lockPen, (float)m_btnFormat.right + 4.0f, addrRectF.Y + 13.0f, 8.0f, 7.0f);
-    g.DrawArc(&lockPen, (float)m_btnFormat.right + 5.0f, addrRectF.Y + 9.0f, 6.0f, 6.0f, 180.0f, 180.0f);
-
+    capsule(m_addressBarRect.left,m_addressBarRect.right-m_addressBarRect.left);
+    Gdiplus::Pen lines(colors::TextSecondary,1.15f);
+    int x=m_addressBarRect.left+14;
+    for(int i=0;i<3;++i) g.DrawLine(&lines,x,21+i*4,x+12-i*2,21+i*4);
     // Domain or Full URL Text
     std::wstring displayHost;
     if (m_activeTab < m_tabs.size()) {
@@ -816,7 +924,7 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
         double overallProg = DownloadsManager::instance().overallProgress();
 
         if (m_hoverDownloads) {
-            Gdiplus::SolidBrush hoverBg(Gdiplus::Color(255, 48, 48, 54));
+            Gdiplus::SolidBrush hoverBg(colors::ChromeBorder);
             fillRoundedRect(g, hoverBg, Gdiplus::RectF((float)m_btnDownloads.left, (float)m_btnDownloads.top, 32.0f, 32.0f), 6.0f);
         }
 
@@ -854,7 +962,7 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
 
     // Share Button (Safari open square box with upward arrow)
     if (m_hoverShare) {
-        Gdiplus::SolidBrush hoverBg(Gdiplus::Color(255, 48, 48, 54));
+        Gdiplus::SolidBrush hoverBg(colors::ChromeBorder);
         fillRoundedRect(g, hoverBg, Gdiplus::RectF((float)m_btnShare.left, (float)m_btnShare.top, 32.0f, 32.0f), 6.0f);
     }
     Gdiplus::Pen sharePen(m_hoverShare ? colors::TextPrimary : colors::TextSecondary, 1.6f);
@@ -877,7 +985,7 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
 
     // New Tab Toolbar (+)
     if (m_hoverNewTab) {
-        Gdiplus::SolidBrush hoverBg(Gdiplus::Color(255, 48, 48, 54));
+        Gdiplus::SolidBrush hoverBg(colors::ChromeBorder);
         fillRoundedRect(g, hoverBg, Gdiplus::RectF((float)m_btnNewTabToolbar.left, (float)m_btnNewTabToolbar.top, 32.0f, 32.0f), 6.0f);
     }
     Gdiplus::Pen newTabPen(m_hoverNewTab ? colors::TextPrimary : colors::TextSecondary, 1.6f);
@@ -888,11 +996,11 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
 
     // Overview Button (Show All Tabs - Safari Two Overlapping Cards)
     if (m_hoverOverview) {
-        Gdiplus::SolidBrush hoverBg(Gdiplus::Color(255, 48, 48, 54));
+        Gdiplus::SolidBrush hoverBg(colors::ChromeBorder);
         fillRoundedRect(g, hoverBg, Gdiplus::RectF((float)m_btnOverview.left, (float)m_btnOverview.top, 32.0f, 32.0f), 6.0f);
     }
     Gdiplus::Pen ovPen(m_hoverOverview ? colors::TextPrimary : colors::TextSecondary, 1.4f);
-    Gdiplus::SolidBrush ovBg(m_hoverOverview ? Gdiplus::Color(255, 48, 48, 54) : colors::ChromeBg);
+    Gdiplus::SolidBrush ovBg(m_hoverOverview ? colors::ChromeBorder : colors::ChromeBg);
     fillRoundedRect(g, ovBg, Gdiplus::RectF((float)m_btnOverview.left + 7.0f, (float)m_btnOverview.top + 9.0f, 12.0f, 10.0f), 2.0f);
     drawRoundedRect(g, ovPen, Gdiplus::RectF((float)m_btnOverview.left + 7.0f, (float)m_btnOverview.top + 9.0f, 12.0f, 10.0f), 2.0f);
     fillRoundedRect(g, ovBg, Gdiplus::RectF((float)m_btnOverview.left + 12.0f, (float)m_btnOverview.top + 13.0f, 12.0f, 10.0f), 2.0f);
@@ -900,6 +1008,7 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
 }
 
 void Browser::paintTabBar(Gdiplus::Graphics& g) {
+    if (m_tabs.size()<2) return;
     Gdiplus::Font tabFont(L"Segoe UI Variable Text", 9.5f, Gdiplus::FontStyleRegular);
     Gdiplus::SolidBrush textPrim(colors::TextPrimary);
     Gdiplus::SolidBrush textMuted(colors::TextSecondary);
@@ -936,7 +1045,8 @@ void Browser::paintTabBar(Gdiplus::Graphics& g) {
         Gdiplus::StringFormat sf;
         sf.SetAlignment(Gdiplus::StringAlignmentCenter);
         sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        g.DrawString(lbuf, -1, &fontL, Gdiplus::RectF(rf.X + 8.0f, rf.Y + 7.0f, 16.0f, 16.0f), &sf, &textPrim);
+        Gdiplus::SolidBrush letterInk(Gdiplus::Color(255,255,255,255));
+        g.DrawString(lbuf, -1, &fontL, Gdiplus::RectF(rf.X + 8.0f, rf.Y + 7.0f, 16.0f, 16.0f), &sf, &letterInk);
 
         // Title text
         Gdiplus::StringFormat tf;
@@ -948,7 +1058,7 @@ void Browser::paintTabBar(Gdiplus::Graphics& g) {
 
         // Close Button (×)
         if (m_hoverTabClose == (int)i) {
-            Gdiplus::SolidBrush closeCircle(Gdiplus::Color(255, 72, 72, 80));
+            Gdiplus::SolidBrush closeCircle(colors::TabHover);
             g.FillEllipse(&closeCircle, (int)m_tabCloseRects[i].left, (int)m_tabCloseRects[i].top, 14, 14);
         }
         Gdiplus::Font closeFont(L"Segoe UI", 9.0f, Gdiplus::FontStyleRegular);
@@ -966,80 +1076,64 @@ void Browser::paintTabBar(Gdiplus::Graphics& g) {
 void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
     int sbW = m_sidebarWidth;
     Gdiplus::SolidBrush sideBg(colors::SidebarBg);
-    g.FillRectangle(&sideBg, 0, 86, sbW, height - 86);
+    g.FillRectangle(&sideBg, 0, 50, sbW, height - 50);
 
     Gdiplus::Pen border(colors::SidebarBorder, 1.0f);
-    g.DrawLine(&border, sbW - 1, 86, sbW - 1, (int)height);
+    g.DrawLine(&border, sbW - 1, 0, sbW - 1, (int)height);
 
     // Splitter border highlight
     Gdiplus::Pen splitPen(Gdiplus::Color(45, 255, 255, 255), 1.0f);
-    g.DrawLine(&splitPen, sbW - 2, 86, sbW - 2, (int)height);
+    g.DrawLine(&splitPen, sbW - 2, 0, sbW - 2, (int)height);
 
-    // Segment Switcher (Bookmarks / Reading List / History)
-    float totalSegW = (float)(sbW - 24);
-    float segW = (totalSegW - 8.0f) / 3.0f;
-    Gdiplus::SolidBrush segBg(colors::SidebarSegment);
-    fillRoundedRect(g, segBg, Gdiplus::RectF(12.0f, 96.0f, totalSegW, 30.0f), 7.0f);
-
-    Gdiplus::SolidBrush activeSeg(colors::SidebarActiveSeg);
-    if (m_activeSidebarTab == SidebarTab::Bookmarks) {
-        fillRoundedRect(g, activeSeg, Gdiplus::RectF(14.0f, 98.0f, segW, 26.0f), 5.0f);
-    } else if (m_activeSidebarTab == SidebarTab::ReadingList) {
-        fillRoundedRect(g, activeSeg, Gdiplus::RectF(14.0f + segW + 4.0f, 98.0f, segW, 26.0f), 5.0f);
-    } else {
-        fillRoundedRect(g, activeSeg, Gdiplus::RectF(14.0f + (segW + 4.0f) * 2.0f, 98.0f, segW, 26.0f), 5.0f);
-    }
-
-    // Segment Labels
-    Gdiplus::Font segFont(L"Segoe UI Variable Text", 9.5f, Gdiplus::FontStyleBold);
-    Gdiplus::SolidBrush textWhite(colors::TextPrimary);
-    Gdiplus::SolidBrush textMuted(colors::TextSecondary);
+    Gdiplus::Font heading(L"Segoe UI",10.5f,Gdiplus::FontStyleBold);
+    Gdiplus::SolidBrush textWhite(colors::TextPrimary),textMuted(colors::TextSecondary),button(colors::SidebarSegment);
     Gdiplus::StringFormat sfCenter;
     sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
     sfCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-
-    g.DrawString(L"Bookmarks", -1, &segFont, Gdiplus::RectF(14.0f, 98.0f, segW, 26.0f), &sfCenter,
-                 (m_activeSidebarTab == SidebarTab::Bookmarks) ? &textWhite : &textMuted);
-    g.DrawString(L"Reading", -1, &segFont, Gdiplus::RectF(14.0f + segW + 4.0f, 98.0f, segW, 26.0f), &sfCenter,
-                 (m_activeSidebarTab == SidebarTab::ReadingList) ? &textWhite : &textMuted);
-    g.DrawString(L"History", -1, &segFont, Gdiplus::RectF(14.0f + (segW + 4.0f) * 2.0f, 98.0f, segW, 26.0f), &sfCenter,
-                 (m_activeSidebarTab == SidebarTab::History) ? &textWhite : &textMuted);
+    const wchar_t* title=m_activeSidebarTab==SidebarTab::History?(m_unavailable?L"History !":L"History"):
+        m_activeSidebarTab==SidebarTab::ReadingList?L"Reading List":L"Bookmarks";
+    g.DrawString(title,-1,&heading,Gdiplus::PointF(46.f,55.f),&textWhite);
+    g.FillEllipse(&button,11,51,27,27); g.FillEllipse(&button,sbW-38,51,27,27);
+    Gdiplus::Pen glyph(colors::TextSecondary,1.5f);
+    g.DrawLine(&glyph,26,59,21,64); g.DrawLine(&glyph,21,64,26,69);
+    for(int i=0;i<3;i++) g.FillEllipse(&textMuted,sbW-32+i*6,63,3,3);
 
     // Search Box (28px height, modern rounded)
-    Gdiplus::SolidBrush searchBg(colors::AddressBg);
-    fillRoundedRect(g, searchBg, Gdiplus::RectF(12.0f, 134.0f, (float)(sbW - 24), 28.0f), 7.0f);
+    Gdiplus::SolidBrush searchBg(colors::SidebarSegment);
+    fillRoundedRect(g, searchBg, Gdiplus::RectF(12.0f, 88.0f, (float)(sbW - 24), 28.0f), 14.0f);
 
     Gdiplus::Font searchFont(L"Segoe UI Variable Text", 9.5f, Gdiplus::FontStyleRegular);
     Gdiplus::SolidBrush phBrush(colors::TextMuted);
     Gdiplus::Pen glassPen(colors::TextMuted, 1.3f);
-    g.DrawEllipse(&glassPen, 22.0f, 142.0f, 7.0f, 7.0f);
-    g.DrawLine(&glassPen, 27.0f, 147.0f, 31.0f, 151.0f);
+    g.DrawEllipse(&glassPen, 22.0f, 96.0f, 7.0f, 7.0f);
+    g.DrawLine(&glassPen, 27.0f, 101.0f, 31.0f, 105.0f);
 
     const wchar_t* searchPh = (m_activeSidebarTab == SidebarTab::Bookmarks) ? L"Search Bookmarks" :
                               (m_activeSidebarTab == SidebarTab::ReadingList) ? L"Search Reading List" : L"Search History";
-    g.DrawString(searchPh, -1, &searchFont, Gdiplus::PointF(36.0f, 139.0f), &phBrush);
+    g.DrawString(m_sidebarSearchQuery.empty()?searchPh:m_sidebarSearchQuery.c_str(), -1, &searchFont, Gdiplus::PointF(36.0f, 93.0f), &phBrush);
 
     // Section Header Tag & Items List
     Gdiplus::Font sectionHeaderFont(L"Segoe UI Variable Text", 8.5f, Gdiplus::FontStyleBold);
-    Gdiplus::SolidBrush headerTagBrush(Gdiplus::Color(255, 142, 142, 147));
+    Gdiplus::SolidBrush headerTagBrush(colors::TextSecondary);
     Gdiplus::Font itemFont(L"Segoe UI Variable Text", 10.0f, Gdiplus::FontStyleRegular);
     Gdiplus::Font itemBoldFont(L"Segoe UI Variable Text", 10.0f, Gdiplus::FontStyleBold);
     Gdiplus::Font subFont(L"Segoe UI Variable Text", 8.5f, Gdiplus::FontStyleRegular);
 
     if (m_activeSidebarTab == SidebarTab::History) {
-        g.DrawString(L"TODAY", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 172.0f), &headerTagBrush);
+        g.DrawString(L"RECENT", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 126.0f), &headerTagBrush);
 
         Gdiplus::Font clearFont(L"Segoe UI Variable Text", 8.5f, Gdiplus::FontStyleRegular);
         Gdiplus::SolidBrush blueBrush(colors::AccentBlue);
         Gdiplus::StringFormat sfFar;
         sfFar.SetAlignment(Gdiplus::StringAlignmentFar);
-        g.DrawString(exchange::folder().empty() ? L"Clear History\x2026" : L"Clear Session Only", -1, &clearFont, Gdiplus::RectF(14.0f, 172.0f, (float)(sbW - 28), 18.0f), &sfFar, &blueBrush);
+        g.DrawString((exchange::folder().empty() && m_drive.root.empty()) ? L"Clear History\x2026" : L"Clear Session Only", -1, &clearFont, Gdiplus::RectF(14.0f, 126.0f, (float)(sbW - 28), 18.0f), &sfFar, &blueBrush);
 
-        int curY = 196;
+        int curY = 150;
         for (const auto& h : m_history) {
+            if (!matches(h.title,h.url)) continue;
             if (curY > height - 60) break;
 
-            Gdiplus::SolidBrush circleBg(Gdiplus::Color(255, 48, 48, 54));
+            Gdiplus::SolidBrush circleBg(colors::ChromeBorder);
             fillRoundedRect(g, circleBg, Gdiplus::RectF(14.0f, (float)curY + 2.0f, 20.0f, 20.0f), 5.0f);
 
             wchar_t lbuf[2] = { (wchar_t)::towupper(h.domain.empty() ? L'H' : h.domain[0]), 0 };
@@ -1058,10 +1152,11 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
             curY += 30;
         }
     } else if (m_activeSidebarTab == SidebarTab::Bookmarks) {
-        g.DrawString(L"FAVORITES", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 172.0f), &headerTagBrush);
+        g.DrawString(L"FAVORITES", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 126.0f), &headerTagBrush);
 
-        int curY = 196;
+        int curY = 150;
         for (const auto& b : m_bookmarks) {
+            if (!matches(b.title,b.url)) continue;
             if (curY > height - 60) break;
             Gdiplus::SolidBrush bBrush(Gdiplus::Color(255, GetRValue(b.color), GetGValue(b.color), GetBValue(b.color)));
             fillRoundedRect(g, bBrush, Gdiplus::RectF(14.0f, (float)curY + 2.0f, 22.0f, 22.0f), 6.0f);
@@ -1071,16 +1166,18 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
             Gdiplus::StringFormat sf;
             sf.SetAlignment(Gdiplus::StringAlignmentCenter);
             sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-            g.DrawString(lbuf, -1, &lf, Gdiplus::RectF(14.0f, (float)curY + 2.0f, 22.0f, 22.0f), &sf, &textWhite);
+            Gdiplus::SolidBrush badgeInk(Gdiplus::Color(255,255,255,255));
+            g.DrawString(lbuf, -1, &lf, Gdiplus::RectF(14.0f, (float)curY + 2.0f, 22.0f, 22.0f), &sf, &badgeInk);
 
             g.DrawString(b.title.c_str(), -1, &itemFont, Gdiplus::PointF(44.0f, (float)curY + 4.0f), &textWhite);
             curY += 34;
         }
     } else if (m_activeSidebarTab == SidebarTab::ReadingList) {
-        g.DrawString(L"UNREAD", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 172.0f), &headerTagBrush);
+        g.DrawString(L"UNREAD", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 126.0f), &headerTagBrush);
 
-        int curY = 196;
+        int curY = 150;
         for (const auto& r : m_readingList) {
+            if (!matches(r.title,r.url)) continue;
             if (curY > height - 70) break;
             g.DrawString(r.title.c_str(), -1, &itemBoldFont, Gdiplus::PointF(14.0f, (float)curY), &textWhite);
             g.DrawString(r.excerpt.c_str(), -1, &subFont, Gdiplus::RectF(14.0f, (float)curY + 20.0f, (float)(sbW - 28), 32.0f), nullptr, &textMuted);
@@ -1094,7 +1191,7 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
                            (float)(m_btnSettings.bottom - m_btnSettings.top));
 
     if (m_hoverSettings) {
-        Gdiplus::SolidBrush hoverBrush(Gdiplus::Color(255, 48, 48, 54));
+        Gdiplus::SolidBrush hoverBrush(colors::ChromeBorder);
         fillRoundedRect(g, hoverBrush, setBtnF, 6.0f);
     }
 
@@ -1162,11 +1259,11 @@ void Browser::paintDownloadsPopup(HDC hdc) {
         for (const auto& item : items) {
             if (curY > popHeight - 48) break;
 
-            Gdiplus::SolidBrush cardBg(Gdiplus::Color(255, 44, 44, 50));
+            Gdiplus::SolidBrush cardBg(colors::AddressBg);
             fillRoundedRect(g, cardBg, Gdiplus::RectF(12.0f, (float)curY, (float)popWidth - 24.0f, 44.0f), 8.0f);
 
             // Apple Document Icon
-            Gdiplus::SolidBrush docBg(Gdiplus::Color(255, 58, 58, 66));
+            Gdiplus::SolidBrush docBg(colors::SidebarActiveSeg);
             fillRoundedRect(g, docBg, Gdiplus::RectF(18.0f, (float)curY + 9.0f, 18.0f, 24.0f), 3.0f);
             Gdiplus::Pen docPen(Gdiplus::Color(255, 110, 110, 120), 1.0f);
             drawRoundedRect(g, docPen, Gdiplus::RectF(18.0f, (float)curY + 9.0f, 18.0f, 24.0f), 3.0f);
@@ -1205,7 +1302,7 @@ void Browser::paintDownloadsPopup(HDC hdc) {
                     pct = (float)((double)item.receivedBytes / (double)item.totalBytes);
                     if (pct > 1.0f) pct = 1.0f;
                 }
-                Gdiplus::SolidBrush barBg(Gdiplus::Color(255, 60, 60, 66));
+                Gdiplus::SolidBrush barBg(colors::SidebarSegment);
                 fillRoundedRect(g, barBg, Gdiplus::RectF(44.0f, (float)curY + 36.0f, barW, 2.5f), 1.0f);
                 if (pct > 0.0f) {
                     Gdiplus::SolidBrush barFill(item.state == DownloadState::Paused ? Gdiplus::Color(255, 255, 159, 10) : colors::AccentBlue);
@@ -1596,23 +1693,25 @@ void Browser::onMouseDown(POINT pt) {
             navigate(L"chronos:settings");
             return;
         }
-        if (PtInRect(&m_segBookmarksRect, pt)) {
-            m_activeSidebarTab = SidebarTab::Bookmarks;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (m_editSidebarSearch && PtInRect(&m_sidebarSearchRect,pt)) {
+            ShowWindow(m_editSidebarSearch,SW_SHOW);
+            SetFocus(m_editSidebarSearch);
             return;
         }
-        if (PtInRect(&m_segReadingRect, pt)) {
-            m_activeSidebarTab = SidebarTab::ReadingList;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (PtInRect(&m_segHistoryRect, pt)) {
-            m_activeSidebarTab = SidebarTab::History;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
+        if (PtInRect(&m_segBookmarksRect,pt)) { toggleSidebar(); return; }
+        if (PtInRect(&m_segReadingRect,pt) || PtInRect(&m_segHistoryRect,pt)) {
+            HMENU menu=CreatePopupMenu();
+            const wchar_t* labels[]={L"Bookmarks",L"Reading List",L"History"};
+            for(int i=0;i<3;++i) AppendMenuW(menu,MF_STRING|(int(m_activeSidebarTab)==i?MF_CHECKED:0),i+1,labels[i]);
+            POINT anchor{12,80}; ClientToScreen(m_hwnd,&anchor);
+            int pick=TrackPopupMenu(menu,TPM_RETURNCMD,anchor.x,anchor.y,0,m_hwnd,nullptr);
+            DestroyMenu(menu);
+            if(pick>0 && pick<=3) {m_activeSidebarTab=SidebarTab(pick-1);m_sidebarSearchQuery.clear();if(m_editSidebarSearch) SetWindowTextW(m_editSidebarSearch,L"");}
+            InvalidateRect(m_hwnd,nullptr,FALSE);
             return;
         }
         if (m_activeSidebarTab == SidebarTab::History && PtInRect(&m_btnClearHistoryRect, pt)) {
-            m_history.clear();
+            m_history.clear(); m_cleared=drive::now();
             if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
@@ -1620,8 +1719,9 @@ void Browser::onMouseDown(POINT pt) {
 
         // Bookmark list item click
         if (m_activeSidebarTab == SidebarTab::Bookmarks) {
-            int curY = 196;
+            int curY = 150;
             for (const auto& b : m_bookmarks) {
+            if (!matches(b.title,b.url)) continue;
                 RECT r{ 12, curY, m_sidebarWidth - 12, curY + 32 };
                 if (PtInRect(&r, pt)) {
                     navigate(b.url);
@@ -1630,8 +1730,9 @@ void Browser::onMouseDown(POINT pt) {
                 curY += 34;
             }
         } else if (m_activeSidebarTab == SidebarTab::ReadingList) {
-            int curY = 196;
+            int curY = 150;
             for (const auto& r : m_readingList) {
+            if (!matches(r.title,r.url)) continue;
                 RECT rect{ 12, curY, m_sidebarWidth - 12, curY + 54 };
                 if (PtInRect(&rect, pt)) {
                     navigate(r.url);
@@ -1640,8 +1741,9 @@ void Browser::onMouseDown(POINT pt) {
                 curY += 58;
             }
         } else if (m_activeSidebarTab == SidebarTab::History) {
-            int curY = 196;
+            int curY = 150;
             for (const auto& h : m_history) {
+            if (!matches(h.title,h.url)) continue;
                 RECT r{ 12, curY, m_sidebarWidth - 12, curY + 28 };
                 if (PtInRect(&r, pt)) {
                     navigate(h.url);
@@ -1802,6 +1904,26 @@ bool Browser::isHitInteractive(POINT pt) const {
     if (m_sidebarOpen && (PtInRect(&m_sidebarRect, pt) || PtInRect(&m_sidebarSplitterRect, pt))) return true;
 
     return false;
+}
+
+void Browser::searchChanged(HWND input) {
+    if (!input || input!=m_editSidebarSearch) return;
+    wchar_t query[257]{};
+    GetWindowTextW(input,query,257);
+    m_sidebarSearchQuery=query;
+    InvalidateRect(m_hwnd,nullptr,FALSE);
+}
+
+LRESULT CALLBACK Browser::searchSubclassProc(HWND hwnd,UINT msg,WPARAM key,LPARAM p) {
+    auto self=reinterpret_cast<Browser*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if (!self || !self->m_origSearchProc) return DefWindowProcW(hwnd,msg,key,p);
+    if (msg==WM_KEYDOWN && (key==VK_ESCAPE || key==VK_RETURN)) {
+        if (key==VK_ESCAPE) SetWindowTextW(hwnd,L"");
+        SetFocus(self->m_hwnd);
+        return 0;
+    }
+    if (msg==WM_KILLFOCUS) ShowWindow(hwnd,SW_HIDE);
+    return CallWindowProcW(self->m_origSearchProc,hwnd,msg,key,p);
 }
 
 LRESULT CALLBACK Browser::editSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

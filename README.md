@@ -6,6 +6,16 @@ Independent of Apple. Native Safari iCloud sync is currently unavailable.
 
 ## Experimental Windows branch
 
+This branch includes a Light, Dark and System appearance selector in Settings > General. It follows Windows by default and manual choices last for the session. The sidebar uses the full height of the window. Its title menu switches between History, Bookmarks and Reading List. The tab strip disappears with a single tab. The executable includes a Windows icon family in 16 sizes. This is an independent design, with no Apple signing or endorsement.
+
+### Multi-device visits through iCloud Drive
+
+The [iOS companion and setup notes](ios/README.md) describe a prototype for exchanging **new visits** between consenting devices. It uses a dedicated folder under iCloud Drive. The Windows side checks the folder in the background. Each device writes its own file. Recording is disabled by default. Existing browsing history still requires an explicit export.
+
+The Apple transport, native WebKit coloring, iOS extension and device installation require testing. This branch has no access to the private Safari iCloud database. It cannot insert records directly into iOS Safari history, mirror deletions, or synchronize iCloud Keychain. Opening a link in the companion uses the device's chosen browser.
+
+### Window controls
+
 The red control closes the window. Yellow minimizes it. Green toggles full screen on the current monitor. Alt-click green for Windows maximize or restore. Drag off a pressed control to cancel. F11 toggles full screen and Esc exits it.
 
 Ctrl+L selects the address field. Ctrl+M minimizes. Ctrl+Shift+S toggles the sidebar. Ctrl+Tab and Ctrl+Shift+Tab cycle through tabs. Ctrl+1 through Ctrl+8 select tabs and Ctrl+9 selects the last one. Alt+Left and Alt+Right navigate history.
@@ -29,10 +39,17 @@ Windows recording is off by default. Setting SAFARI2_RECORD_HISTORY to 1 in the 
 
 To prepare a return ZIP, repeat the merge with --export followed by a new output filename ending in .zip. Import manually on the target device. The exported file contains just History.json with the latest timestamp per URL. Verify on a disposable profile before relying on it. Apple's importer and live iCloud Drive have not been tested. A ZIP with multiple profiles requires selecting the profile's individual history JSON separately. The file limit is 32 MiB per history input and the merged list is limited to 100,000 URLs.
 
+A selected device file such as s2-win-desk.tsv may also be passed in place of a ZIP to prepare a return import. The folder and inputs must be dedicated to a single profile. Avoid storing these files in Git.
+
 ### Headless checks
 
 ~~~powershell
 py -3.13 -B tools/test_history.py
+clang++ -std=c++20 -static -DNOMINMAX tools/test_drive.cpp -o test_drive.exe
+node tools/test_drive.mjs ./test_drive.exe
+windres -I resources resources/browser.rc -O coff -o icon.o
+clang++ -std=c++20 -static tools/test_icon.cpp icon.o -o test_icon.exe -luser32 -lgdi32
+./test_icon.exe
 clang++ -std=c++20 -static -DNOMINMAX tools/test_exchange.cpp -o test_exchange.exe
 py -3.13 -B tools/test_native.py .\test_exchange.exe
 ~~~

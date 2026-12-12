@@ -33,6 +33,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case WM_GETMINMAXINFO: {
+        auto* bounds=reinterpret_cast<MINMAXINFO*>(lParam);
+        bounds->ptMinTrackSize={720,420};
+        return 0;
+    }
     case WM_NCHITTEST: {
         POINT screenPt{ (short)LOWORD(lParam), (short)HIWORD(lParam) };
         POINT clientPt = screenPt;
@@ -164,15 +169,26 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         break;
 
+    case WM_COMMAND:
+        if (g_browser && HIWORD(wParam)==EN_CHANGE) g_browser->searchChanged(reinterpret_cast<HWND>(lParam));
+        break;
     case WM_CTLCOLOREDIT: {
         HDC hdcEdit = (HDC)wParam;
-        SetTextColor(hdcEdit, RGB(255, 255, 255));
-        SetBkColor(hdcEdit, RGB(28, 28, 30));
+        SetTextColor(hdcEdit, safari::colors::light ? RGB(29,29,31) : RGB(255,255,255));
+        SetBkColor(hdcEdit, safari::colors::light ? RGB(255,255,255) : RGB(28,28,30));
         static HBRUSH s_editBrush = CreateSolidBrush(RGB(28, 28, 30));
-        return (LRESULT)s_editBrush;
+        return (LRESULT)(safari::colors::light ? GetStockObject(WHITE_BRUSH) : s_editBrush);
     }
 
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+        if (g_browser && safari::appearance==L"System") g_browser->refreshAppearance();
+        break;
     case WM_TIMER:
+        if (wParam == 2003) {
+            if (g_browser) g_browser->pollDrive();
+            return 0;
+        }
         if (wParam == 2001) {
             KillTimer(hwnd, 2001);
             if (g_browser && g_browser->isDownloadsPopoverOpen()) {
@@ -206,23 +222,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     MFStartup(MF_VERSION, MFSTARTUP_FULL);
     safari::initGdiplus();
 
-    // Load application icon from app.ico if present
-    wchar_t exePath[MAX_PATH];
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    wchar_t* lastSlash = wcsrchr(exePath, L'\\');
-    HICON hIconBig = nullptr;
-    HICON hIconSmall = nullptr;
-    if (lastSlash) {
-        *lastSlash = L'\0';
-        std::wstring icoPath = std::wstring(exePath) + L"\\app.ico";
-        hIconBig = (HICON)LoadImageW(nullptr, icoPath.c_str(), IMAGE_ICON, 256, 256, LR_LOADFROMFILE);
-        hIconSmall = (HICON)LoadImageW(nullptr, icoPath.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
-    }
+    // The shell and window both select their best DPI match from the executable.
+    auto loadCompass=[&](int n) {
+        return (HICON)LoadImageW(hInstance,MAKEINTRESOURCEW(101),IMAGE_ICON,n,n,LR_SHARED);
+    };
+    HICON hIconBig=loadCompass(GetSystemMetrics(SM_CXICON));
+    HICON hIconSmall=loadCompass(GetSystemMetrics(SM_CXSMICON));
 
     WNDCLASSEXW wc = { sizeof(WNDCLASSEXW) };
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInstance;
-    wc.lpszClassName = L"ChronosCompassWindowClass";
+    wc.lpszClassName = L"SafariTwoWindowsClass";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = hIconBig;
     wc.hIconSm = hIconSmall;

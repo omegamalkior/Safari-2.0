@@ -1,4 +1,5 @@
 #pragma once
+#include "theme.h"
 
 #include <string>
 #include "logo_data.h"
@@ -77,7 +78,7 @@ inline std::string getStartPageHtml() {
 </div>
 </body>
 </html>)HTML";
-    return html;
+    return themed(std::move(html));
 }
 
 } // namespace safari

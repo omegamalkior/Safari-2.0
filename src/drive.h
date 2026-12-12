@@ -1,0 +1,115 @@
+#pragma once
+#include "history_exchange.h"
+#include <map>
+#include <vector>
+#include <algorithm>
+#include <utility>
+
+namespace safari::drive {
+using Rows = std::vector<std::pair<long long,std::string>>;
+using namespace std::chrono;
+namespace fs = std::filesystem;
+inline long long now() { return duration_cast<microseconds>(system_clock::now().time_since_epoch()).count(); }
+inline std::wstring env(const wchar_t* name) {
+    wchar_t value[32768]{};
+    auto n=GetEnvironmentVariableW(name,value,32768);
+    return n && n<32768 ? std::wstring(value,n) : L"";
+}
+inline bool identifier(std::wstring_view name) {
+    return !name.empty() && name.size()<=64 &&
+        name.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")==name.npos;
+}
+inline bool feed(std::wstring_view name) {
+    return name.size()>7 && name.starts_with(L"s2-") && name.ends_with(L".tsv") &&
+        identifier(name.substr(3,name.size()-7));
+}
+struct Config {
+    fs::path root;
+    std::wstring writer;
+    static Config load() {
+        Config c{env(L"SAFARI2_DRIVE_DIR"),env(L"SAFARI2_DRIVE_WRITER")};
+        if (!c.root.is_absolute()) return {};
+        if (!identifier(c.writer)) c.writer.clear();
+        return c;
+    }
+};
+struct Batch {
+    Rows visits;
+    Rows unsent;
+    bool unavailable=false;
+};
+class Reader {
+    std::map<std::string,long long> latest;
+    std::map<fs::path,std::pair<fs::file_time_type,uintmax_t>> versions;
+public:
+    Batch poll(Config config, Rows pending={}) {
+        Batch out;
+        std::error_code ec;
+        auto dir=config.root;
+        if (!dir.is_absolute() || !fs::is_directory(dir,ec)) return {{},std::move(pending),true};
+        if (!pending.empty() && identifier(config.writer)) {
+            auto path=dir/(L"s2-win-"+config.writer+L".tsv");
+            auto status=fs::symlink_status(path,ec);
+            std::string payload;
+            for (auto& [stamp,url] : pending)
+                if (exchange::web(url)) payload+=std::to_string(stamp)+"\t"+url+"\n";
+            if (status.type()==fs::file_type::not_found ||
+                (fs::is_regular_file(status) && payload.size()<=exchange::limit && fs::file_size(path,ec)<=exchange::limit-payload.size() && !ec)) {
+                std::ofstream file(path,std::ios::app|std::ios::binary);
+                file<<payload;
+                file.close();
+                if (file) pending.clear();
+            }
+            out.unsent=std::move(pending);
+            out.unavailable=!out.unsent.empty();
+        }
+        ec.clear();
+        auto upper=now()+86400000000LL;
+        size_t budget=exchange::limit;
+        int count=0;
+        for (fs::directory_iterator it(dir,ec),end; !ec && it!=end; it.increment(ec)) {
+            auto p=it->path();
+            if (!feed(p.filename().wstring())) continue;
+            if (++count>64) {out.unavailable=true; break;}
+            std::error_code err;
+            if (!fs::is_regular_file(it->symlink_status(err))) continue;
+            auto length=it->file_size(err);
+            if (err || length>exchange::limit) {out.unavailable=true; continue;}
+            auto modified=it->last_write_time(err);
+            if (err) continue;
+            auto version=std::make_pair(modified,length);
+            if (versions.contains(p) && versions[p]==version) continue;
+            if (length>budget) {out.unavailable=true; continue;}
+            budget-=length;
+            std::ifstream file(p,std::ios::binary);
+            std::string contents(size_t(length),'\0');
+            if (!file.read(contents.data(),std::streamsize(length))) {out.unavailable=true; continue;}
+            std::string_view input(contents);
+            while (!input.empty()) {
+                auto endline=input.find('\n');
+                if (endline==input.npos) break; // An in-progress append must not create a partial visit.
+                auto line=input.substr(0,endline);
+                input.remove_prefix(endline+1);
+                if (line.ends_with('\r')) line.remove_suffix(1);
+                auto sep=line.find('\t');
+                if (sep==line.npos || sep>18) continue;
+                long long t=0;
+                auto result=std::from_chars(line.data(),line.data()+sep,t);
+                auto url=line.substr(sep+1);
+                if (result.ec!=std::errc{} || result.ptr!=line.data()+sep || t<=0 || t>upper ||
+                    !exchange::web(url) || !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,url.data(),int(url.size()),nullptr,0)) continue;
+                std::string key(url);
+                if (latest.size()>=100000 && !latest.contains(key)) {out.unavailable=true; continue;}
+                if (latest[key]<t) {
+                    latest[key]=t;
+                    out.visits.emplace_back(t,key);
+                }
+            }
+            if (input.empty()) versions[p]=version;
+        }
+        if (ec) out.unavailable=true;
+        std::sort(out.visits.rbegin(),out.visits.rend());
+        return out;
+    }
+};
+}

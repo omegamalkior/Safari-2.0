@@ -1,0 +1,51 @@
+name: SafariTwo
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  SafariTwo:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    dependencies:
+      - target: HistoryExtension
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.omegamalkior.SafariTwo
+        CODE_SIGN_ENTITLEMENTS: Shared.entitlements
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Safari 2.0
+        UILaunchScreen: {}
+        NSUbiquitousContainers:
+          iCloud.org.omegamalkior.SafariTwo:
+            NSUbiquitousContainerIsDocumentScopePublic: true
+            NSUbiquitousContainerName: Safari 2.0
+            NSUbiquitousContainerSupportedFolderLevels: Any
+  HistoryExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extension
+      - Shared
+      - path: Resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.omegamalkior.SafariTwo.HistoryExtension
+        CODE_SIGN_ENTITLEMENTS: Shared.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    info:
+      path: Extension/Info.plist
+      properties:
+        CFBundleDisplayName: Safari 2.0 History Companion
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler

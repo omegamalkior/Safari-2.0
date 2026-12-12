@@ -36,13 +36,21 @@ def merge(paths, local):
         if type(stamp) is int and 0 < stamp <= time.time_ns()//1000+86400000000 and valid(url):
             latest[url]=max(latest.get(url,0),stamp)
     for path in paths:
+        if path.suffix.lower()==".tsv": continue
         for item in document(path):
             add(item.get('url'),item.get('time_usec'))
-    if local.exists():
-        if local.stat().st_size>LIMIT: raise ValueError('Local file too large')
-        for line in local.read_text(encoding='utf8').splitlines():
-            stamp, url = line.split('\t',1)
-            add(url,int(stamp))
+    sources = [] if not local.exists() else [local]
+    for path in paths:
+        if path.suffix.lower()=='.tsv':
+            sources.append(path)
+    for source in sources:
+        if source.is_symlink() or not source.is_file() or source.stat().st_size>LIMIT:
+            raise ValueError('Invalid or oversized visit feed')
+        for line in source.read_text(encoding='utf8').splitlines(keepends=True):
+            if not line.endswith('\n'): continue
+            stamp, sep, url = line.rstrip('\r\n').partition('\t')
+            if sep and stamp.isascii() and stamp.isdigit() and len(stamp)<=18:
+                add(url,int(stamp))
     rows = sorted(latest.items(), key=lambda v:(-v[1],v[0]))
     if len(rows)>100000: raise ValueError('More than 100000 distinct URLs')
     return rows

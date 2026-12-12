@@ -35,6 +35,13 @@ class History(unittest.TestCase):
         self.b.write_text('{')
         with self.assertRaises(ValueError): exchange(self.root,[self.b])
         self.assertEqual(before,(self.root/'visited.tsv').read_bytes())
+    def test_return(self):
+        feed=self.root/'s2-win-desk.tsv'
+        feed.write_bytes(b'20\thttps://desktop.example/\n21\thttps://incomplete')
+        archive=self.root/'export.zip'
+        self.assertEqual(exchange(self.root,[feed,self.a],archive),4)
+        self.assertEqual(document(archive)[0],dict(url='https://desktop.example/',time_usec=20))
+        self.assertNotIn('incomplete',str(document(archive)))
     def test_profiles(self):
         with zipfile.ZipFile(self.a,'a') as z: z.writestr('Other/History.json','{}')
         with self.assertRaises(ValueError): document(self.a)

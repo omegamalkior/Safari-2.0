@@ -63,6 +63,7 @@ public:
     // Callbacks
     std::function<void(const std::wstring&)> onTitleChanged;
     std::function<void(const std::wstring&)> onUrlChanged;
+    std::function<void(const std::wstring&)> onVisitFinished;
     std::function<void(double)> onProgressChanged;
     std::function<void(bool loading)> onLoadingChanged;
     std::function<void()> onNavStateChanged;

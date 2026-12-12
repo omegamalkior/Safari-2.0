@@ -1,4 +1,5 @@
 #pragma once
+#include "theme.h"
 #include <string>
 #include <vector>
 #include "downloads.h"
@@ -340,7 +341,7 @@ inline std::string getDownloadsPageHtml() {
 </body>
 </html>
 )HTML";
-    return html;
+    return themed(std::move(html));
 }
 
 } // namespace safari

@@ -1,4 +1,5 @@
 #pragma once
+#include "theme.h"
 
 #include <string>
 #include <cmath>
@@ -196,6 +197,13 @@ inline std::string getSettingsPageHtml(const BrowserSettings& s = BrowserSetting
   <!-- General Tab -->
   <div id="general" class="content active">
     <h3>General Preferences</h3>
+    <div class="group"><div class="row">
+      <div class="label-group"><label for="appearance" class="label">Appearance</label>
+        <div class="desc">For this session. System follows Windows.</div></div>
+      <select id="appearance" onchange="saveSetting('appearance',this.value)">
+        <option>System</option><option>Light</option><option>Dark</option>
+      </select>
+    </div></div>
     <div class="group">
       <div class="row">
         <div class="label-group">
@@ -660,6 +668,9 @@ function saveSetting(key, val) {
 }
 
 window.addEventListener('DOMContentLoaded', function() {
+  document.getElementById('appearance').value = ')HTML";
+    html += appearance == L"Light" ? "Light" : appearance == L"Dark" ? "Dark" : "System";
+    html += R"HTML(';
   var h = (location.hash || '').replace('#', '');
   if (h) {
     var btn = document.querySelector(".tab-btn[onclick*='" + h + "']");
@@ -669,7 +680,7 @@ window.addEventListener('DOMContentLoaded', function() {
 </script>
 </body>
 </html>)HTML";
-    return html;
+    return themed(std::move(html));
 }
 
 } // namespace safari

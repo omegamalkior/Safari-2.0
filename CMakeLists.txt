@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Chronos LANGUAGES CXX)
+project(Chronos LANGUAGES CXX RC)
 
 if (NOT WIN32)
     message(FATAL_ERROR "Chronos for Windows targets Windows x64 only.")
@@ -27,6 +27,7 @@ if (NOT EXISTS "${WEBKIT_SDK_DIR}/include/WebKit/WKView.h")
 endif ()
 
 add_executable(Chronos WIN32
+    resources/browser.rc
     src/main.cpp
     src/browser.cpp
     src/downloads.cpp
@@ -36,6 +37,7 @@ add_executable(Chronos WIN32
 
 target_include_directories(Chronos PRIVATE
     src
+    resources
     "${WEBKIT_SDK_DIR}/include"
 )
 
