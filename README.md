@@ -1,3 +1,11 @@
+# Safari 2.0
+
+An unofficial Windows fork of [Chronos Compass by Takayuushi](https://github.com/Takayuushi/Safari-Windows). Full credit for the original browser, its design, and its implementation goes to Takayuushi and everyone who contributed to that project. Thanks to [Lumen](https://github.com/Experimental1X/Lumen-webkit) for the Windows WebKit SDK and to the [WebKit project](https://webkit.org/) for the engine.
+
+Independent of Apple. Native Safari iCloud sync is currently unavailable.
+
+## Original project documentation
+
 # Chronos Compass for Windows (Apple WebKit)
 
 An authentic, ultra-lightweight recreation of Apple Safari for Windows, powered by **Apple WebKit (WebKit2 WinCairo C++)**.
