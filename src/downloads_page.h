@@ -1,5 +1,6 @@
 #pragma once
 #include "theme.h"
+#include "settings_page.h"
 #include <string>
 #include <vector>
 #include "downloads.h"
@@ -249,9 +250,9 @@ inline std::string getDownloadsPageHtml() {
             snprintf(idStr, sizeof(idStr), "%llu", (unsigned long long)item.id);
 
             html += "    <div class=\"download-item\">\n";
-            html += "      <div class=\"file-icon\">" + ext + "</div>\n";
+            html += "      <div class=\"file-icon\">" + htmlEscape(ext) + "</div>\n";
             html += "      <div class=\"info\">\n";
-            html += "        <div class=\"filename\">" + toUtf8(item.filename) + "</div>\n";
+            html += "        <div class=\"filename\">" + htmlEscape(toUtf8(item.filename)) + "</div>\n";
 
             if (item.state == DownloadState::Completed) {
                 char mbuf[64];
@@ -282,29 +283,6 @@ inline std::string getDownloadsPageHtml() {
                 html += "        <div class=\"meta\">" + std::string(mbuf) + "</div>\n";
                 html += "      </div>\n";
                 html += "      <div class=\"actions\">\n";
-                html += "        <a href=\"chronos:pause?id=" + std::string(idStr) + "\" class=\"btn-action\">Pause</a>\n";
-                html += "        <a href=\"chronos:cancel?id=" + std::string(idStr) + "\" class=\"btn-action btn-danger\">Cancel</a>\n";
-                html += "      </div>\n";
-            } else if (item.state == DownloadState::Paused) {
-                double pct = 0.0;
-                if (item.totalBytes > 0) {
-                    pct = (double)item.receivedBytes / (double)item.totalBytes * 100.0;
-                    if (pct > 100.0) pct = 100.0;
-                }
-                char mbuf[128];
-                if (item.totalBytes > 0) {
-                    snprintf(mbuf, sizeof(mbuf), "Paused &bull; %.1f MB of %.1f MB (%.0f%%)", item.receivedBytes / 1048576.0, item.totalBytes / 1048576.0, pct);
-                } else {
-                    snprintf(mbuf, sizeof(mbuf), "Paused &bull; %.1f MB", item.receivedBytes / 1048576.0);
-                }
-                char pctBuf[32];
-                snprintf(pctBuf, sizeof(pctBuf), "%.1f%%", pct);
-
-                html += "        <div class=\"progress-wrap\"><div class=\"progress-bar paused\" style=\"width: " + std::string(pctBuf) + ";\"></div></div>\n";
-                html += "        <div class=\"meta\">" + std::string(mbuf) + "</div>\n";
-                html += "      </div>\n";
-                html += "      <div class=\"actions\">\n";
-                html += "        <a href=\"chronos:resume?id=" + std::string(idStr) + "\" class=\"btn-action btn-primary\">Resume</a>\n";
                 html += "        <a href=\"chronos:cancel?id=" + std::string(idStr) + "\" class=\"btn-action btn-danger\">Cancel</a>\n";
                 html += "      </div>\n";
             } else if (item.state == DownloadState::Cancelled) {

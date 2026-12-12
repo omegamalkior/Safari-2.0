@@ -1,4 +1,4 @@
-name: Build Chronos Compass for Windows (WebKit)
+name: Build Safari 2.0 for Windows (WebKit)
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -33,6 +33,7 @@ jobs:
           if (-not (Test-Path "sdk-dl\webkit-sdk-win-x64.zip")) {
             curl.exe -L -f -o sdk-dl/webkit-sdk-win-x64.zip "https://github.com/Experimental1X/Lumen-webkit/releases/download/webkit-sdk-7c3fb01227f0/webkit-sdk-win-x64.zip"
           }
+          if ((Get-FileHash sdk-dl/webkit-sdk-win-x64.zip).Hash -ne '8393a203685d741e7b0797d364073d2cd2ddb27915292592e4790409b3c75cdd') { throw 'Unexpected SDK' }
           Expand-Archive -Path sdk-dl\webkit-sdk-win-x64.zip -DestinationPath sdk -Force
           Get-ChildItem sdk
           if (-not (Test-Path "sdk\lib\WebKit2.lib")) { throw "WebKit2.lib missing in SDK" }
@@ -43,27 +44,21 @@ jobs:
           cmake -S . -B build -A x64 "-DWEBKIT_SDK_DIR=$env:GITHUB_WORKSPACE\sdk" -DCHRONOS_COPY_RUNTIME=OFF
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 
-      - name: Build Chronos Release
+      - name: Build Safari 2.0 Release
         shell: powershell
         run: |
           cmake --build build --config Release
           if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
-      - name: Package Chronos Compass with WebKit Runtime
+      - name: Package Safari 2.0 with WebKit Runtime
         shell: powershell
         run: |
-          $dist = "dist\Chronos Compass"
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item -Path "sdk\runtime\*" -Destination $dist -Recurse -Force
-          Copy-Item -Path "build\Release\Chronos.exe" -Destination $dist -Force
-          Copy-Item -Path "resources\app.ico" -Destination $dist -Force
-          Compress-Archive -Path "dist\Chronos Compass" -DestinationPath "Chronos-Compass-Windows-x64.zip" -Force
-          Write-Host "Archive created: Chronos-Compass-Windows-x64.zip"
+          python tools/package_windows.py sdk-dl/webkit-sdk-win-x64.zip "build/Release/Safari 2.0.exe" Safari-2.0-Windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { throw "Package verification failed." }
 
-      - name: Upload Chronos Compass WebKit Artifact
+      - name: Upload Safari 2.0 WebKit Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: chronos-compass-windows-x64
-          path: Chronos-Compass-Windows-x64.zip
+          name: safari-2.0-windows-x64
+          path: Safari-2.0-Windows-x64.zip
           retention-days: 90
-

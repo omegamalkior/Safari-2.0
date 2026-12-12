@@ -1,8 +1,16 @@
 #pragma once
 
 #include <windows.h>
+// WinCairo's MSVC headers declare a 32-bit pid_t. Keep it separate from MinGW's native type.
+#ifdef __MINGW32__
+#include <sys/types.h>
+#define pid_t WebKitWinPid
+#endif
 #include <WebKit/WKBase.h>
 #include <WebKit/WKBaseWin.h>
+#ifdef __MINGW32__
+#undef pid_t
+#endif
 #include <WebKit/WKType.h>
 #include <string>
 #include <functional>
@@ -17,16 +25,15 @@ public:
     bool initialize();
     void shutdown();
 
+    WKWebsiteDataStoreRef dataStore() const { return m_store; }
     WKContextRef context() const { return m_context; }
-    WKPageGroupRef pageGroup() const { return m_pageGroup; }
 
 private:
     WebKitHost() = default;
     ~WebKitHost() = default;
 
+    WKWebsiteDataStoreRef m_store=nullptr;
     WKContextRef m_context = nullptr;
-    WKPageGroupRef m_pageGroup = nullptr;
-    WKPreferencesRef m_preferences = nullptr;
     bool m_initialized = false;
 };
 
@@ -35,7 +42,8 @@ public:
     WebView();
     ~WebView();
 
-    bool create(HWND parent, const RECT& bounds);
+    bool create(HWND parent, const RECT& bounds,WKPageConfigurationRef supplied=nullptr);
+    WKPageRef page() const { return m_page; }
     void destroy();
 
     HWND window() const;
@@ -50,6 +58,8 @@ public:
     void goForward();
     void reload();
     void stop();
+    void find(const std::wstring& text,bool backwards=false);
+    static void cancelDownload(uint64_t id);
 
     bool canGoBack() const;
     bool canGoForward() const;
@@ -67,24 +77,22 @@ public:
     std::function<void(double)> onProgressChanged;
     std::function<void(bool loading)> onLoadingChanged;
     std::function<void()> onNavStateChanged;
-    std::function<void()> onDownloadStarted;
+    std::function<WKPageRef(WKPageConfigurationRef)> onNewPage;
 
 private:
     WKViewRef m_view = nullptr;
     WKPageRef m_page = nullptr;
     HWND m_parent = nullptr;
     bool m_isLoading = false;
+    std::wstring m_failedUrl;
 
     void setupNavigationClient();
-    void setupPolicyClient();
-    void updateCustomUserAgentForUrl(const std::wstring& url);
 
     static void didStartProvisionalNavigation(WKPageRef page, WKNavigationRef navigation, WKTypeRef userData, const void* clientInfo);
     static void didCommitNavigation(WKPageRef page, WKNavigationRef navigation, WKTypeRef userData, const void* clientInfo);
     static void didFinishNavigation(WKPageRef page, WKNavigationRef navigation, WKTypeRef userData, const void* clientInfo);
     static void didFailNavigation(WKPageRef page, WKNavigationRef navigation, WKErrorRef error, WKTypeRef userData, const void* clientInfo);
 
-    static void decidePolicyForResponse(WKPageRef page, WKFrameRef frame, WKURLResponseRef response, WKURLRequestRef request, bool canShowMIMEType, WKFramePolicyListenerRef listener, WKTypeRef userData, const void* clientInfo);
 };
 
 } // namespace safari

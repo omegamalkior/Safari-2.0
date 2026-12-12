@@ -56,12 +56,15 @@ public:
     void cancelWindowPress() { m_pressedLight = 0; }
     bool fullScreen() const { return m_fullScreen; }
     void onMouseDown(POINT pt);
+    void onSecondaryClick(POINT pt,bool middle);
+    bool scrollSidebar(POINT pt,int delta);
+    size_t m_skip=0;
     void onMouseUp(POINT pt);
     void onMouseLeave();
     bool onKeyDown(WPARAM key);
 
     void navigate(const std::wstring& input);
-    void createTab(const std::wstring& url = L"chronos:start");
+    void createTab(const std::wstring& url = L"chronos:start",WKPageConfigurationRef supplied=nullptr);
     void closeTab(size_t index);
     void selectTab(size_t index);
 
@@ -185,6 +188,16 @@ private:
 
     void updateLayout();
     void initData();
+    void openFind();
+    void saveLibrary();
+    void configureExchange(bool disable);
+    std::string startPage() const;
+    void saveCurrent(bool reading);
+    void showSection(SidebarTab section);
+    bool m_finding=false;
+    bool m_canSave=true;
+    std::vector<std::wstring> m_closed;
+    std::wstring m_findText;
     void recordHistory(const std::wstring& title, const std::wstring& url);
     void handleInternalUrl(size_t tabIdx, const std::wstring& target);
     int findTabIndex(const WebView* view) const;

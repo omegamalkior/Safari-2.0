@@ -1,4 +1,6 @@
 #include "browser.h"
+#include "library.h"
+#include <shobjidl.h>
 #include "history_exchange.h"
 #include <WebKit/WKContext.h>
 #include <WebKit/WKString.h>
@@ -20,6 +22,7 @@ namespace safari {
 Browser::Browser() = default;
 
 Browser::~Browser() {
+    DownloadsManager::instance().setChangeListener({});
     if (m_editSidebarSearch && IsWindow(m_editSidebarSearch)) {
         SetWindowLongPtrW(m_editSidebarSearch,GWLP_WNDPROC,(LONG_PTR)m_origSearchProc);
         DestroyWindow(m_editSidebarSearch);
@@ -44,9 +47,120 @@ Browser::~Browser() {
         }
     }
     m_tabs.clear();
+    WebKitHost::instance().shutdown();
+}
+
+std::string Browser::startPage() const {
+    prefs::Library::List favorites;
+    for(auto& b:m_bookmarks) favorites.emplace_back(b.title,b.url);
+    return getStartPageHtml(favorites,m_drive.root.empty()?"History exchange is off":
+        m_unavailable?"History exchange needs attention":m_drive.writer.empty()?"History exchange: receive only":"History exchange: sending and receiving");
+}
+
+void Browser::configureExchange(bool disable) {
+    if (!drive::env(L"SAFARI2_DRIVE_DIR").empty()) {
+        MessageBoxW(m_hwnd,L"The launch environment controls history exchange. Remove SAFARI2_DRIVE_DIR for in-app setup.",L"History Exchange",MB_OK);
+        return;
+    }
+    drive::Config chosen;
+    if (!disable) {
+        IFileOpenDialog* picker=nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&picker)))) return;
+        picker->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT);
+        picker->SetTitle(L"Choose the private Visits folder in iCloud Drive");
+        IShellItem* result=nullptr;
+        if (SUCCEEDED(picker->Show(m_hwnd)) && SUCCEEDED(picker->GetResult(&result))) {
+            PWSTR value=nullptr;
+            if(SUCCEEDED(result->GetDisplayName(SIGDN_FILESYSPATH,&value))){
+                chosen.root=value;
+                CoTaskMemFree(value);
+            }
+            result->Release();
+        }
+        picker->Release();
+        if(chosen.root.empty())return;
+        int pick=MessageBoxW(m_hwnd,
+            L"Send new Windows visits to this folder?\n\nYes writes full URLs, including searches and private links, to readable files. There is no private browsing exclusion. Use only an unshared folder.\n\nNo receives visits only. Cancel leaves the current setting unchanged.\n\nThis exchanges files, not native Safari history.",
+            L"History Exchange",MB_YESNOCANCEL|MB_DEFBUTTON2|MB_ICONINFORMATION);
+        if(pick!=IDYES && pick!=IDNO)return;
+        if(pick==IDYES) {
+            if(chosen.root==m_drive.root && !m_drive.writer.empty()) chosen.writer=m_drive.writer;
+            else {
+                GUID id{};wchar_t label[40]{};
+                if(FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id,label,40))return;
+                chosen.writer=std::wstring(label+1,36);
+            }
+        }
+    }
+    if(!chosen.save(drive::Config::settingsFile())) {
+        MessageBoxW(m_hwnd,L"Could not save the selected folder.",L"History Exchange",MB_OK);
+        return;
+    }
+    KillTimer(m_hwnd,2003);
+    if(m_poll.valid()) {try{(void)m_poll.get();}catch(...){}}
+    m_pending.clear();
+    m_reader=std::make_shared<drive::Reader>();
+    m_drive=std::move(chosen);
+    m_unavailable=false;
+    if(!m_drive.root.empty()){
+        SetTimer(m_hwnd,2003,3000,nullptr);
+        pollDrive();
+    }
+    refreshAppearance();
+}
+
+void Browser::saveLibrary() {
+    for(auto& tab:m_tabs)
+        if (tab.webView && tab.url==L"chronos:start")tab.webView->loadHtml(startPage(),"chronos:start");
+    if (!m_canSave) return;
+    prefs::Library data;
+    data.mode=appearance;
+    data.options=m_settings;
+    for (const auto& b:m_bookmarks) data.bookmarks.emplace_back(b.title,b.url);
+    for (const auto& b:m_readingList) data.reading.emplace_back(b.title,b.url);
+    if (!data.save(prefs::location()))
+        SetWindowTextW(m_hwnd,L"Safari 2.0 | Changes could not be saved");
+}
+
+void Browser::showSection(SidebarTab section) {
+    m_activeSidebarTab=section;
+    m_sidebarSearchQuery.clear();m_skip=0;
+    if (m_editSidebarSearch) SetWindowTextW(m_editSidebarSearch,L"");
+    if (!m_sidebarOpen) toggleSidebar();
+    InvalidateRect(m_hwnd,nullptr,FALSE);
+}
+
+void Browser::saveCurrent(bool reading) {
+    if (m_activeTab>=m_tabs.size()) return;
+    auto& tab=m_tabs[m_activeTab];
+    if (!exchange::web(toUtf8(tab.url))) return;
+    auto name=tab.title.empty()?extractDomain(tab.url):tab.title;
+    if (reading) {
+        std::erase_if(m_readingList,[&](auto& b){return b.url==tab.url;});
+        m_readingList.insert(m_readingList.begin(),ReadingItem{name,tab.url,extractDomain(tab.url),tab.url});
+    } else {
+        std::erase_if(m_bookmarks,[&](auto& b){return b.url==tab.url;});
+        m_bookmarks.insert(m_bookmarks.begin(),BookmarkItem{name,tab.url,extractDomain(tab.url),RGB(0,122,255),wchar_t(towupper(name[0]))});
+    }
+    saveLibrary();
+    showSection(reading?SidebarTab::ReadingList:SidebarTab::Bookmarks);
 }
 
 void Browser::initData() {
+    prefs::Library data;
+    auto path=prefs::location();
+    if (data.load(path)) {
+        m_settings=data.options;
+        appearance=data.mode;
+        applyAppearance();
+        for(auto& [name,url]:data.bookmarks)
+            m_bookmarks.push_back({name,url,extractDomain(url),RGB(0,122,255),name.empty()?L'B':wchar_t(towupper(name[0]))});
+        for(auto& [name,url]:data.reading)
+            m_readingList.push_back({name,url,extractDomain(url),url});
+        return;
+    }
+    std::error_code ec;
+    m_canSave=!path.empty() && !std::filesystem::exists(path,ec) && !ec;
     m_bookmarks.push_back({ L"Apple", L"https://www.apple.com", L"apple.com", RGB(51, 153, 255), L'A' });
     m_bookmarks.push_back({ L"Google", L"https://www.google.com", L"google.com", RGB(234, 67, 53), L'G' });
     m_bookmarks.push_back({ L"YouTube", L"https://www.youtube.com", L"youtube.com", RGB(255, 0, 0), L'Y' });
@@ -159,6 +273,7 @@ bool Browser::initialize(HWND hwnd) {
             m_history.push_back(item);
     }
     createTab(initialUrl);
+    if (m_tabs.empty()) return false;
     if (!m_drive.root.empty()) {
         SetTimer(m_hwnd,2003,3000,nullptr);
         pollDrive();
@@ -184,7 +299,7 @@ std::wstring Browser::getDefaultTabUrl() const {
     return L"chronos:start";
 }
 
-void Browser::createTab(const std::wstring& url) {
+void Browser::createTab(const std::wstring& url,WKPageConfigurationRef supplied) {
     auto tab = Tab{};
     tab.url = url;
     if (url == L"chronos:settings" || url == L"safari:settings") {
@@ -199,7 +314,7 @@ void Browser::createTab(const std::wstring& url) {
     tab.webView = std::make_unique<WebView>();
 
     RECT webBounds{ 0, 86, 1200, 800 };
-    tab.webView->create(m_hwnd, webBounds);
+    if (!tab.webView->create(m_hwnd, webBounds,supplied)) return;
     if (m_settings.pageZoom != 1.0) {
         tab.webView->setPageZoom(m_settings.pageZoom);
     }
@@ -260,19 +375,16 @@ void Browser::createTab(const std::wstring& url) {
         }
     };
 
-    viewPtr->onDownloadStarted = [this]() {
-        // Show compact popover briefly then show progress on toolbar button
-        if (!m_downloadsPopoverOpen) {
-            toggleDownloadsPopover();
-            SetTimer(m_hwnd, 2001, 2500, nullptr);
-        } else if (m_hwndDownloadsPopup) {
-            InvalidateRect(m_hwndDownloadsPopup, nullptr, TRUE);
-        }
-        InvalidateRect(m_hwnd, nullptr, FALSE);
+    viewPtr->onNewPage=[this](WKPageConfigurationRef cfg)->WKPageRef{
+        auto count=m_tabs.size();
+        createTab(L"about:blank",cfg);
+        return m_tabs.size()==count+1?m_tabs.back().webView->page():nullptr;
     };
-
+    m_tabs.push_back(std::move(tab));
+    selectTab(newIndex);
+    if(supplied) return;
     if (url == L"chronos:start" || url == L"safari:start") {
-        viewPtr->loadHtml(getStartPageHtml(), "chronos:start");
+        viewPtr->loadHtml(startPage(), "chronos:start");
     } else if (url == L"chronos:settings" || url == L"safari:settings") {
         viewPtr->loadHtml(getSettingsPageHtml(m_settings), "chronos:settings");
     } else if (url == L"chronos:downloads" || url == L"safari:downloads") {
@@ -281,8 +393,6 @@ void Browser::createTab(const std::wstring& url) {
         viewPtr->loadUrl(url);
     }
 
-    m_tabs.push_back(std::move(tab));
-    selectTab(newIndex);
 }
 
 void Browser::selectTab(size_t index) {
@@ -292,6 +402,8 @@ void Browser::selectTab(size_t index) {
         m_tabs[m_activeTab].webView->setVisible(false);
     }
 
+    m_finding=false;
+    ShowWindow(m_editAddress,SW_HIDE);
     m_activeTab = index;
 
     handleResize();
@@ -326,6 +438,12 @@ void Browser::closeTab(size_t index) {
         return;
     }
 
+    const auto& closed=m_tabs[index].url;
+    if (isWebUrl(closed)) {
+        if(m_closed.size()>=25) m_closed.erase(m_closed.begin());
+        m_closed.push_back(closed);
+    }
+    if(index<m_activeTab) --m_activeTab;
     if (m_tabs[index].webView) {
         m_tabs[index].webView->destroy();
     }
@@ -364,33 +482,11 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         m_tabs[tabIdx].webView->loadHtml(getDownloadsPageHtml(), "chronos:downloads");
         return;
     }
-    if (target.starts_with(L"chronos:pause?id=") || target.starts_with(L"safari:pause?id=")) {
-        size_t eq = target.find(L'=');
-        if (eq != std::wstring::npos) {
-            uint64_t id = _wcstoui64(target.c_str() + eq + 1, nullptr, 10);
-            DownloadsManager::instance().pauseDownload(id);
-        }
-        m_tabs[tabIdx].title = L"Downloads";
-        m_tabs[tabIdx].url = L"chronos:downloads";
-        m_tabs[tabIdx].webView->loadHtml(getDownloadsPageHtml(), "chronos:downloads");
-        return;
-    }
-    if (target.starts_with(L"chronos:resume?id=") || target.starts_with(L"safari:resume?id=")) {
-        size_t eq = target.find(L'=');
-        if (eq != std::wstring::npos) {
-            uint64_t id = _wcstoui64(target.c_str() + eq + 1, nullptr, 10);
-            DownloadsManager::instance().resumeDownload(id);
-        }
-        m_tabs[tabIdx].title = L"Downloads";
-        m_tabs[tabIdx].url = L"chronos:downloads";
-        m_tabs[tabIdx].webView->loadHtml(getDownloadsPageHtml(), "chronos:downloads");
-        return;
-    }
     if (target.starts_with(L"chronos:cancel?id=") || target.starts_with(L"safari:cancel?id=")) {
         size_t eq = target.find(L'=');
         if (eq != std::wstring::npos) {
             uint64_t id = _wcstoui64(target.c_str() + eq + 1, nullptr, 10);
-            DownloadsManager::instance().cancelDownload(id);
+            WebView::cancelDownload(id);
         }
         m_tabs[tabIdx].title = L"Downloads";
         m_tabs[tabIdx].url = L"chronos:downloads";
@@ -427,7 +523,7 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         size_t vPos = query.find(L"&val=");
         if (kPos != std::wstring::npos && vPos != std::wstring::npos) {
             key = query.substr(kPos + 4, vPos - (kPos + 4));
-            val = query.substr(vPos + 5);
+            val = decodeSetting(query.substr(vPos + 5));
         }
 
         if (key==L"appearance" && (val==L"Light" || val==L"Dark" || val==L"System")) {
@@ -441,41 +537,17 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         } else if (key == L"newTab") {
             m_settings.newTabSetting = val;
         } else if (key == L"homepage") {
-            m_settings.homepage = val;
-        } else if (key == L"pageZoom") {
-            double factor = wcstod(val.c_str(), nullptr);
-            if (factor >= 0.25 && factor <= 5.0) {
-                m_settings.pageZoom = factor;
-                for (auto& tab : m_tabs) {
-                    if (tab.webView) tab.webView->setPageZoom(m_settings.pageZoom);
-                }
+            if (val==L"chronos:start" || exchange::web(toUtf8(val))) m_settings.homepage=val;
+        } else if (key==L"zoomPercent") {
+            double factor=wcstod(val.c_str(),nullptr)/100.;
+            if(factor>=0.5 && factor<=3) {
+                m_settings.pageZoom=factor;
+                for(auto& tab:m_tabs) if(tab.webView) tab.webView->setPageZoom(factor);
             }
-        } else if (key == L"devTools") {
-            m_settings.devToolsEnabled = (val == L"true");
-        } else if (key == L"autoFillContacts") {
-            m_settings.autoFillContacts = (val == L"true");
-        } else if (key == L"contactName") {
-            m_settings.contactName = val;
-        } else if (key == L"contactEmail") {
-            m_settings.contactEmail = val;
-        } else if (key == L"contactPhone") {
-            m_settings.contactPhone = val;
-        } else if (key == L"contactAddress") {
-            m_settings.contactAddress = val;
-        } else if (key == L"autoFillPasswords") {
-            m_settings.autoFillPasswords = (val == L"true");
-        } else if (key == L"privacyDns") {
-            m_settings.privacyDns = val;
-        } else if (key == L"searchSuggestions") {
-            m_settings.searchSuggestions = (val == L"true");
         }
-
+        saveLibrary();
         std::string baseUrl = "chronos:settings" + toUtf8(hashPart);
         m_tabs[tabIdx].webView->loadHtml(getSettingsPageHtml(m_settings), baseUrl);
-        return;
-    }
-    if (target == L"chronos:open_credential_manager" || target == L"safari:open_credential_manager") {
-        ShellExecuteW(nullptr, L"open", L"control.exe", L"/name Microsoft.CredentialManager", nullptr, SW_SHOWNORMAL);
         return;
     }
     if (target == L"chronos:open_downloads_folder" || target == L"safari:open_downloads_folder") {
@@ -483,7 +555,7 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         return;
     }
     if (target == L"chronos:clear_all_data" || target == L"safari:clear_all_data") {
-        m_history.clear(); m_cleared=drive::now();
+        m_history.clear(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
         if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
         DownloadsManager::instance().clearCompleted();
         m_tabs[tabIdx].webView->loadHtml(getSettingsPageHtml(m_settings), "chronos:settings#privacy");
@@ -494,10 +566,10 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         if (m_tabs[tabIdx].url == target && m_tabs[tabIdx].title == L"Start Page") return;
         m_tabs[tabIdx].title = L"Start Page";
         m_tabs[tabIdx].url = target;
-        m_tabs[tabIdx].webView->loadHtml(getStartPageHtml(), "chronos:start");
+        m_tabs[tabIdx].webView->loadHtml(startPage(), "chronos:start");
         return;
     }
-    if (target == L"chronos:settings" || target == L"safari:settings") {
+    if (target == L"chronos:settings" || target == L"safari:settings" || target.starts_with(L"chronos:settings#")) {
         if (m_tabs[tabIdx].url == target && m_tabs[tabIdx].title == L"Settings") return;
         m_tabs[tabIdx].title = L"Settings";
         m_tabs[tabIdx].url = target;
@@ -562,7 +634,7 @@ void Browser::refreshAppearance() {
     if (m_hwndDownloadsPopup) InvalidateRect(m_hwndDownloadsPopup,nullptr,FALSE);
     for (auto& tab : m_tabs) {
         if (!tab.webView) continue;
-        if (tab.url==L"chronos:start") tab.webView->loadHtml(getStartPageHtml(),"chronos:start");
+        if (tab.url==L"chronos:start") tab.webView->loadHtml(startPage(),"chronos:start");
         if (tab.url==L"chronos:downloads") tab.webView->loadHtml(getDownloadsPageHtml(),"chronos:downloads");
     }
 }
@@ -701,10 +773,13 @@ void Browser::updateLayout() {
         int availWidth = width - left - 60;
         int maxTabW = 240;
         int minTabW = 120;
-        int tabW = std::clamp((availWidth - (int)(count - 1) * 4) / (int)count, minTabW, maxTabW);
+        const size_t visible=std::min(count,size_t(std::max(1,availWidth/(minTabW+4))));
+        const size_t first=std::min(count-visible,m_activeTab>visible/2?m_activeTab-visible/2:0);
+        int tabW=std::clamp((availWidth-int(visible-1)*4)/int(visible),minTabW,maxTabW);
         int curX = left+12;
 
         for (size_t i = 0; i < count; ++i) {
+            if(i<first || i>=first+visible){m_tabRects.push_back({});m_tabCloseRects.push_back({});continue;}
             RECT tr{ curX, 52, curX + tabW, 83 };
             m_tabRects.push_back(tr);
             RECT cr{ tr.right - 22, 59, tr.right - 6, 75 };
@@ -994,6 +1069,7 @@ void Browser::paintTabBar(Gdiplus::Graphics& g) {
 
     for (size_t i = 0; i < m_tabRects.size(); ++i) {
         const RECT& tr = m_tabRects[i];
+        if(IsRectEmpty(&tr))continue;
         bool isActive = (i == m_activeTab);
         bool isHover = (m_hoverTab == (int)i);
 
@@ -1108,8 +1184,10 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
         g.DrawString((exchange::folder().empty() && m_drive.root.empty()) ? L"Clear History\x2026" : L"Clear Session Only", -1, &clearFont, Gdiplus::RectF(14.0f, 126.0f, (float)(sbW - 28), 18.0f), &sfFar, &blueBrush);
 
         int curY = 150;
+        size_t skip=m_skip;
         for (const auto& h : m_history) {
             if (!matches(h.title,h.url)) continue;
+            if (skip) {--skip;continue;}
             if (curY > height - 60) break;
 
             Gdiplus::SolidBrush circleBg(colors::ChromeBorder);
@@ -1134,8 +1212,10 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
         g.DrawString(L"FAVORITES", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 126.0f), &headerTagBrush);
 
         int curY = 150;
+        size_t skip=m_skip;
         for (const auto& b : m_bookmarks) {
             if (!matches(b.title,b.url)) continue;
+            if (skip) {--skip;continue;}
             if (curY > height - 60) break;
             Gdiplus::SolidBrush bBrush(Gdiplus::Color(255, GetRValue(b.color), GetGValue(b.color), GetBValue(b.color)));
             fillRoundedRect(g, bBrush, Gdiplus::RectF(14.0f, (float)curY + 2.0f, 22.0f, 22.0f), 6.0f);
@@ -1155,8 +1235,10 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
         g.DrawString(L"UNREAD", -1, &sectionHeaderFont, Gdiplus::PointF(14.0f, 126.0f), &headerTagBrush);
 
         int curY = 150;
+        size_t skip=m_skip;
         for (const auto& r : m_readingList) {
             if (!matches(r.title,r.url)) continue;
+            if (skip) {--skip;continue;}
             if (curY > height - 70) break;
             g.DrawString(r.title.c_str(), -1, &itemBoldFont, Gdiplus::PointF(14.0f, (float)curY), &textWhite);
             g.DrawString(r.excerpt.c_str(), -1, &subFont, Gdiplus::RectF(14.0f, (float)curY + 20.0f, (float)(sbW - 28), 32.0f), nullptr, &textMuted);
@@ -1357,7 +1439,7 @@ void Browser::onDownloadsPopupClick(POINT pt) {
             // Right-side action button click
             if (pt.x >= popWidth - 44) {
                 if (item.state == DownloadState::InProgress) {
-                    DownloadsManager::instance().cancelDownload(item.id);
+                    WebView::cancelDownload(item.id);
                     InvalidateRect(m_hwndDownloadsPopup, nullptr, FALSE);
                     return;
                 }
@@ -1451,6 +1533,65 @@ void Browser::onMouseMove(POINT pt) {
     InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
+bool Browser::scrollSidebar(POINT pt,int delta){
+    if(!m_sidebarOpen || !PtInRect(&m_sidebarRect,pt))return false;
+    auto adjust=[&](const auto& items,int step){
+        int total=int(std::count_if(items.begin(),items.end(),[&](const auto& item){return matches(item.title,item.url);}));
+        int rows=std::max(1,(int(m_sidebarRect.bottom)-200)/step);
+        m_skip=size_t(std::clamp(int(m_skip)+(delta<0?3:-3),0,std::max(0,total-rows)));
+    };
+    if(m_activeSidebarTab==SidebarTab::Bookmarks)adjust(m_bookmarks,34);
+    else if(m_activeSidebarTab==SidebarTab::ReadingList)adjust(m_readingList,58);
+    else adjust(m_history,30);
+    InvalidateRect(m_hwnd,&m_sidebarRect,FALSE);return true;
+}
+
+void Browser::onSecondaryClick(POINT pt,bool middle) {
+    for(size_t i=0;i<m_tabRects.size();i++) if(PtInRect(&m_tabRects[i],pt)) {
+        if(middle){closeTab(i);return;}
+        HMENU menu=CreatePopupMenu();
+        AppendMenuW(menu,MF_STRING,1,L"Duplicate Tab");
+        AppendMenuW(menu,MF_STRING,2,L"Close Tab");
+        AppendMenuW(menu,MF_STRING|(m_closed.empty()?MF_GRAYED:0),3,L"Reopen Closed Tab");
+        ClientToScreen(m_hwnd,&pt);
+        int choice=TrackPopupMenu(menu,TPM_RETURNCMD,pt.x,pt.y,0,m_hwnd,nullptr);
+        DestroyMenu(menu);
+        if(choice==1 && i<m_tabs.size()){auto url=m_tabs[i].url;createTab(url);}
+        if(choice==2)closeTab(i);
+        if(choice==3 && !m_closed.empty()){auto url=m_closed.back();m_closed.pop_back();createTab(url);}
+        return;
+    }
+    if(!m_sidebarOpen || pt.x>=m_sidebarWidth || pt.y<150 || pt.y>=m_sidebarRect.bottom-48)return;
+    auto handle=[&](auto& list,int step,bool removable){
+        int y=150;
+        size_t skip=m_skip;
+        for(auto it=list.begin();it!=list.end();++it){
+            if(!matches(it->title,it->url))continue;
+            if(skip){--skip;continue;}
+            if(pt.y>=y && pt.y<y+step){
+                auto url=it->url;
+                if(middle){createTab(url);return;}
+                HMENU menu=CreatePopupMenu();
+                AppendMenuW(menu,MF_STRING,1,L"Open in New Tab");
+                if(removable)AppendMenuW(menu,MF_STRING,2,L"Remove from List");
+                ClientToScreen(m_hwnd,&pt);
+                int pick=TrackPopupMenu(menu,TPM_RETURNCMD,pt.x,pt.y,0,m_hwnd,nullptr);
+                DestroyMenu(menu);
+                if(pick==1)createTab(url);
+                if(pick==2 && removable){
+                    std::erase_if(list,[&](auto& item){return item.url==url;});
+                    m_skip=0;saveLibrary();InvalidateRect(m_hwnd,nullptr,FALSE);
+                }
+                return;
+            }
+            y+=step;
+        }
+    };
+    if(m_activeSidebarTab==SidebarTab::Bookmarks)handle(m_bookmarks,34,true);
+    else if(m_activeSidebarTab==SidebarTab::ReadingList)handle(m_readingList,58,true);
+    else handle(m_history,30,false);
+}
+
 void Browser::onMouseDown(POINT pt) {
     if ((m_pressedLight = lightAt(pt))) {
         SetCapture(m_hwnd);
@@ -1488,6 +1629,7 @@ void Browser::onMouseDown(POINT pt) {
 
     // Reload
     if (PtInRect(&m_btnReload, pt)) {
+        if(m_activeTab<m_tabs.size() && m_tabs[m_activeTab].isLoading){m_tabs[m_activeTab].webView->stop();return;}
         if (m_activeTab < m_tabs.size() && m_tabs[m_activeTab].webView) {
             m_tabs[m_activeTab].webView->reload();
         }
@@ -1497,7 +1639,8 @@ void Browser::onMouseDown(POINT pt) {
     // aA Format Menu
     if (PtInRect(&m_btnFormat, pt)) {
         HMENU hMenu = CreatePopupMenu();
-        int zoomPercent = (int)std::round(m_settings.pageZoom * 100.0);
+        double tabZoom=m_activeTab<m_tabs.size()?m_tabs[m_activeTab].webView->pageZoom():1.0;
+        int zoomPercent = (int)std::round(tabZoom * 100.0);
         wchar_t zoomLabel[64];
         swprintf_s(zoomLabel, L"Zoom Level: %d%%", zoomPercent);
 
@@ -1509,7 +1652,10 @@ void Browser::onMouseDown(POINT pt) {
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING | (m_settings.showFullUrl ? MF_CHECKED : MF_UNCHECKED), 104, L"Show Full Website Address");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, 105, L"Settings for This Website\x2026");
+        AppendMenuW(hMenu,MF_STRING,105,L"Settings\x2026\tCtrl+,");
+        AppendMenuW(hMenu,MF_STRING,106,L"Choose iCloud Drive Visits Folder\x2026");
+        if(!m_drive.root.empty()) AppendMenuW(hMenu,MF_STRING,107,L"Turn Off History Exchange");
+        AppendMenuW(hMenu,MF_STRING,108,L"Find in Page\tCtrl+F");
 
         POINT screenPt{ m_btnFormat.left, m_btnFormat.bottom + 4 };
         ClientToScreen(m_hwnd, &screenPt);
@@ -1517,32 +1663,26 @@ void Browser::onMouseDown(POINT pt) {
         int cmd = TrackPopupMenu(hMenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, screenPt.x, screenPt.y, 0, m_hwnd, nullptr);
         DestroyMenu(hMenu);
 
-        if (cmd == 101) {
-            m_settings.pageZoom = std::min(m_settings.pageZoom + 0.15, 3.0);
-            if (m_activeTab < m_tabs.size() && m_tabs[m_activeTab].webView) {
-                m_tabs[m_activeTab].webView->setPageZoom(m_settings.pageZoom);
-            }
-        } else if (cmd == 102) {
-            m_settings.pageZoom = 1.0;
-            if (m_activeTab < m_tabs.size() && m_tabs[m_activeTab].webView) {
-                m_tabs[m_activeTab].webView->setPageZoom(m_settings.pageZoom);
-            }
-        } else if (cmd == 103) {
-            m_settings.pageZoom = std::max(m_settings.pageZoom - 0.15, 0.5);
-            if (m_activeTab < m_tabs.size() && m_tabs[m_activeTab].webView) {
-                m_tabs[m_activeTab].webView->setPageZoom(m_settings.pageZoom);
-            }
+        if(cmd>=101 && cmd<=103 && m_activeTab<m_tabs.size()) {
+            double next=cmd==102?1.0:std::clamp(tabZoom+(cmd==101?0.15:-0.15),0.5,3.0);
+            m_tabs[m_activeTab].webView->setPageZoom(next);
         } else if (cmd == 104) {
             m_settings.showFullUrl = !m_settings.showFullUrl;
+            saveLibrary();
             InvalidateRect(m_hwnd, &m_addressBarRect, FALSE);
         } else if (cmd == 105) {
-            navigate(L"chronos:settings#websites");
+            navigate(L"chronos:settings");
+        } else if (cmd==106 || cmd==107) {
+            configureExchange(cmd==107);
+        } else if(cmd==108) {
+            openFind();
         }
         return;
     }
 
     // Address Bar click -> show edit control
     if (PtInRect(&m_addressBarRect, pt)) {
+        m_finding=false;
         int x = m_addressBarRect.left + 50;
         int y = m_addressBarRect.top + 7;
         int w = (m_addressBarRect.right - m_addressBarRect.left) - 90;
@@ -1594,22 +1734,9 @@ void Browser::onMouseDown(POINT pt) {
                 CloseClipboard();
             }
         } else if (cmd == 5002 && !curUrl.empty()) {
-            BookmarkItem b;
-            b.title = curTitle.empty() ? extractDomain(curUrl) : curTitle;
-            b.url = curUrl;
-            b.domain = extractDomain(curUrl);
-            b.color = RGB(0, 122, 255);
-            b.letter = b.title.empty() ? L'B' : towupper(b.title[0]);
-            m_bookmarks.push_back(b);
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-        } else if (cmd == 5003 && !curUrl.empty()) {
-            ReadingItem r;
-            r.title = curTitle.empty() ? extractDomain(curUrl) : curTitle;
-            r.url = curUrl;
-            r.domain = extractDomain(curUrl);
-            r.excerpt = curUrl;
-            m_readingList.push_back(r);
-            InvalidateRect(m_hwnd, nullptr, FALSE);
+            saveCurrent(false);
+        } else if (cmd==5003) {
+            saveCurrent(true);
         } else if (cmd == 5004 && !curUrl.empty()) {
             std::wstring mailto = L"mailto:?subject=" + curTitle + L"&body=" + curUrl;
             ShellExecuteW(nullptr, L"open", mailto.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -1685,12 +1812,12 @@ void Browser::onMouseDown(POINT pt) {
             POINT anchor{12,80}; ClientToScreen(m_hwnd,&anchor);
             int pick=TrackPopupMenu(menu,TPM_RETURNCMD,anchor.x,anchor.y,0,m_hwnd,nullptr);
             DestroyMenu(menu);
-            if(pick>0 && pick<=3) {m_activeSidebarTab=SidebarTab(pick-1);m_sidebarSearchQuery.clear();if(m_editSidebarSearch) SetWindowTextW(m_editSidebarSearch,L"");}
+            if(pick>0 && pick<=3) {m_activeSidebarTab=SidebarTab(pick-1);m_sidebarSearchQuery.clear();m_skip=0;if(m_editSidebarSearch) SetWindowTextW(m_editSidebarSearch,L"");}
             InvalidateRect(m_hwnd,nullptr,FALSE);
             return;
         }
         if (m_activeSidebarTab == SidebarTab::History && PtInRect(&m_btnClearHistoryRect, pt)) {
-            m_history.clear(); m_cleared=drive::now();
+            m_history.clear(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
             if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
@@ -1699,8 +1826,10 @@ void Browser::onMouseDown(POINT pt) {
         // Bookmark list item click
         if (m_activeSidebarTab == SidebarTab::Bookmarks) {
             int curY = 150;
+        size_t skip=m_skip;
             for (const auto& b : m_bookmarks) {
             if (!matches(b.title,b.url)) continue;
+            if (skip) {--skip;continue;}
                 RECT r{ 12, curY, m_sidebarWidth - 12, curY + 32 };
                 if (PtInRect(&r, pt)) {
                     navigate(b.url);
@@ -1710,8 +1839,10 @@ void Browser::onMouseDown(POINT pt) {
             }
         } else if (m_activeSidebarTab == SidebarTab::ReadingList) {
             int curY = 150;
+        size_t skip=m_skip;
             for (const auto& r : m_readingList) {
             if (!matches(r.title,r.url)) continue;
+            if (skip) {--skip;continue;}
                 RECT rect{ 12, curY, m_sidebarWidth - 12, curY + 54 };
                 if (PtInRect(&rect, pt)) {
                     navigate(r.url);
@@ -1721,8 +1852,10 @@ void Browser::onMouseDown(POINT pt) {
             }
         } else if (m_activeSidebarTab == SidebarTab::History) {
             int curY = 150;
+        size_t skip=m_skip;
             for (const auto& h : m_history) {
             if (!matches(h.title,h.url)) continue;
+            if (skip) {--skip;continue;}
                 RECT r{ 12, curY, m_sidebarWidth - 12, curY + 28 };
                 if (PtInRect(&r, pt)) {
                     navigate(h.url);
@@ -1819,7 +1952,47 @@ bool Browser::onSetCursor() {
     return false;
 }
 
+void Browser::openFind(){
+            if(!m_finding) {
+                POINT pt{(m_addressBarRect.left+m_addressBarRect.right)/2,24};
+                onMouseDown(pt);
+                m_finding=true;
+                SetWindowTextW(m_editAddress,m_findText.c_str());
+                SendMessageW(m_editAddress,EM_SETSEL,0,-1);
+            }
+            SetFocus(m_editAddress);
+}
+
 bool Browser::onKeyDown(WPARAM key) {
+    const bool ctrl=GetKeyState(VK_CONTROL)&0x8000;
+    const bool shift=GetKeyState(VK_SHIFT)&0x8000;
+    if(m_activeTab<m_tabs.size()) {
+        auto& v=m_tabs[m_activeTab].webView;
+        if (key==VK_ESCAPE && !m_findText.empty() && !m_finding && !m_fullScreen && GetFocus()!=m_editAddress && GetFocus()!=m_editSidebarSearch) {
+            v->find(L"");m_findText.clear();return true;
+        }
+        if (ctrl && key=='F') { openFind();return true; }
+        if ((key==VK_F3 || (ctrl && key=='G')) && !m_findText.empty()) { v->find(m_findText,shift);return true; }
+        if(key==VK_ESCAPE && m_finding) {
+            v->find(L"");m_finding=false;ShowWindow(m_editAddress,SW_HIDE);v->setFocus();return true;
+        }
+        if (ctrl && shift && key=='T') {
+            if (!m_closed.empty()) {
+                auto url=m_closed.back();m_closed.pop_back();createTab(url);
+            }
+            return true;
+        }
+        if(ctrl && key=='D') {saveCurrent(shift);return true;}
+        if(ctrl && key=='H') {showSection(SidebarTab::History);return true;}
+        if(ctrl && key=='B') {showSection(SidebarTab::Bookmarks);return true;}
+        if(ctrl && key=='J') {createTab(L"chronos:downloads");return true;}
+        if(ctrl && key==VK_OEM_COMMA) {createTab(L"chronos:settings");return true;}
+        if(key==VK_F5) {v->reload();return true;}
+        if (ctrl && (key=='0'||key==VK_OEM_PLUS||key==VK_ADD||key==VK_OEM_MINUS||key==VK_SUBTRACT)){
+            double delta=(key==VK_ADD||key==VK_OEM_PLUS)?0.1:-0.1;
+            v->setPageZoom(key=='0'?1.:std::clamp(v->pageZoom()+delta,0.5,3.0));return true;
+        }
+    }
     if (key==VK_F11 || (key==VK_ESCAPE && m_fullScreen)) { toggleFullScreen(); return true; }
     if ((GetKeyState(VK_MENU)&0x8000) && m_activeTab<m_tabs.size() && m_tabs[m_activeTab].webView) {
         if (key==VK_LEFT) { m_tabs[m_activeTab].webView->goBack(); return true; }
@@ -1839,6 +2012,8 @@ bool Browser::onKeyDown(WPARAM key) {
     if (GetKeyState(VK_CONTROL) & 0x8000) {
         if (key == 'T') {
             createTab(getDefaultTabUrl());
+            if(m_activeTab<m_tabs.size() && (m_tabs[m_activeTab].url==L"chronos:start" || m_tabs[m_activeTab].url==L"about:blank"))
+                onMouseDown({(m_addressBarRect.left+m_addressBarRect.right)/2,24});
             return true;
         }
         if (key == 'W') {
@@ -1889,7 +2064,7 @@ void Browser::searchChanged(HWND input) {
     if (!input || input!=m_editSidebarSearch) return;
     wchar_t query[257]{};
     GetWindowTextW(input,query,257);
-    m_sidebarSearchQuery=query;
+    m_sidebarSearchQuery=query;m_skip=0;
     InvalidateRect(m_hwnd,nullptr,FALSE);
 }
 
@@ -1912,7 +2087,10 @@ LRESULT CALLBACK Browser::editSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, L
         if (wParam == VK_RETURN) {
             wchar_t buffer[2048] = { 0 };
             GetWindowTextW(hwnd, buffer, 2048);
-            if (self) self->navigate(buffer);
+            if(self && self->m_finding && self->m_activeTab<self->m_tabs.size()){
+                self->m_findText=buffer;
+                self->m_tabs[self->m_activeTab].webView->find(buffer,GetKeyState(VK_SHIFT)&0x8000);
+            } else if (self) self->navigate(buffer);
             return 0;
         }
         if (wParam == VK_ESCAPE) {
@@ -1924,10 +2102,12 @@ LRESULT CALLBACK Browser::editSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, L
         }
     }
     if (msg == WM_KILLFOCUS) {
+        if (self) self->m_finding=false;
         ShowWindow(hwnd, SW_HIDE);
         if (self) InvalidateRect(self->m_hwnd, nullptr, FALSE);
     }
 
+    if(msg==WM_CHAR && (wParam==VK_RETURN || wParam==VK_ESCAPE))return 0;
     return CallWindowProcW(self->m_origEditProc, hwnd, msg, wParam, lParam);
 }
 

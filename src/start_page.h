@@ -2,11 +2,13 @@
 #include "theme.h"
 
 #include <string>
+#include <vector>
+#include "settings_page.h"
 #include "logo_data.h"
 
 namespace safari {
 
-inline std::string getStartPageHtml() {
+inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std::wstring>>& favorites={},const char* status="History exchange is off") {
     std::string html = R"HTML(<!doctype html>
 <html>
 <head>
@@ -51,30 +53,29 @@ inline std::string getStartPageHtml() {
     html += colors::light ? compassLight() : compassDark();
     html += R"HTML(" alt="Safari 2.0 Logo">
     <h1 class="app-title">Safari 2.0</h1>
-    <div class="app-sub">Apple WebKit Engine</div>
+    <div class="app-sub">WebKit for Windows</div>
   </div>
 
   <h2>Favorites</h2>
   <div class="grid">
-    <a class="fav" href="https://www.apple.com"><div class="icon" style="background:linear-gradient(135deg,#3a88e9,#1d63bf)">A</div><div class="label">Apple</div></a>
-    <a class="fav" href="https://www.google.com"><div class="icon" style="background:linear-gradient(135deg,#ea4335,#c5221f)">G</div><div class="label">Google</div></a>
-    <a class="fav" href="https://www.youtube.com"><div class="icon" style="background:linear-gradient(135deg,#ff0000,#cc0000)">Y</div><div class="label">YouTube</div></a>
-    <a class="fav" href="https://github.com"><div class="icon" style="background:linear-gradient(135deg,#6e5494,#403259)">G</div><div class="label">GitHub</div></a>
-    <a class="fav" href="https://www.wikipedia.org"><div class="icon" style="background:linear-gradient(135deg,#636e72,#2d3436)">W</div><div class="label">Wikipedia</div></a>
-    <a class="fav" href="https://www.reddit.com"><div class="icon" style="background:linear-gradient(135deg,#ff4500,#cc3700)">R</div><div class="label">Reddit</div></a>
-    <a class="fav" href="https://www.linkedin.com"><div class="icon" style="background:linear-gradient(135deg,#0077b5,#005582)">L</div><div class="label">LinkedIn</div></a>
-    <a class="fav" href="https://www.netflix.com"><div class="icon" style="background:linear-gradient(135deg,#e50914,#b20710)">N</div><div class="label">Netflix</div></a>
-  </div>
-
-  <div class="privacy">
-    <svg class="shield" viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 6h2v2h-2V7zm0 4h2v6h-2v-6z"/></svg>
-    <div>
-      <div class="priv-title">Privacy Report</div>
-      <div class="priv-sub">WebKit Intelligent Tracking Prevention is actively protecting your browsing privacy.</div>
-    </div>
-  </div>
-
-  <div class="engine">Safari 2.0 &bull; Apple WebKit Engine</div>
+  )HTML";
+    size_t number=0;
+    for(auto& [title,url]:favorites){
+        if(number>=24)break;
+        auto label=title.empty()?url:title;
+        html+="<a class='fav' href=\""+htmlEscape(toUtf8(url))+"\"><div class='icon' style='background:linear-gradient(145deg,hsl("+
+            std::to_string((number*83+207)%360)+",70%,55%),hsl("+std::to_string((number*83+232)%360)+",65%,38%))'>"+
+            htmlEscape(toUtf8(label.substr(0,1)))+"</div><div class='label' style='max-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>"+
+            htmlEscape(toUtf8(label))+"</div></a>";
+        ++number;
+    }
+    if (!number) html+="<div style='grid-column:1/-1'>Press Ctrl + D to add a favorite.</div>";
+    html+=R"HTML(</div><div class="privacy"><div>
+    <div class="priv-title">)HTML";
+    html+=status;
+    html+=R"HTML(</div><div class="priv-sub">Use the page menu to configure iCloud Drive exchange. Ctrl + H opens history.</div>
+    </div></div>
+  <div class="engine">Safari 2.0 &bull; WebKit for Windows</div>
 </div>
 </body>
 </html>)HTML";

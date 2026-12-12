@@ -6,7 +6,7 @@ Independent of Apple. Native Safari iCloud sync is currently unavailable.
 
 ## Experimental Windows branch
 
-This branch includes a Light, Dark and System appearance selector in Settings > General. It follows Windows by default and manual choices last for the session. The sidebar uses the full height of the window. Its title menu switches between History, Bookmarks and Reading List. The tab strip disappears with a single tab. The running window uses white and silver-white circular icon rims in Light and Dark mode. System follows Windows. Both icon groups contain 16 sizes. Pinned shortcuts can retain a cached, static icon. The two standalone choices are [Light](resources/app.ico) and [Dark](resources/app-dark.ico). This is an independent design, with no Apple signing or endorsement.
+This branch includes a Light, Dark and System appearance selector in Settings > General. It follows Windows by default and saves manual choices across restarts. The sidebar uses the full height of the window. Its title menu switches between History, Bookmarks and Reading List. The tab strip disappears with a single tab. The running window uses white and silver-white circular icon rims in Light and Dark mode. System follows Windows. Both icon groups contain 16 sizes. Pinned shortcuts can retain a cached, static icon. The two standalone choices are [Light](resources/app.ico) and [Dark](resources/app-dark.ico). This is an independent design, with no Apple signing or endorsement.
 
 ### Multi-device visits through iCloud Drive
 
@@ -45,73 +45,24 @@ A selected device file such as s2-win-desk.tsv may also be passed in place of a 
 
 The [transport drill](tools/DRIVE-TEST.md) checks only synthetic files. It never searches for iCloud or opens a browser profile.
 
-### Headless checks
+### Windows build and offline checks
+
+See [START-HERE](START-HERE.txt) for shortcuts and profile details. A local x64 Release build linked against the Lumen WebKit SDK. Interactive browsing and cloud delivery still need live testing. This is an unsigned development build.
+
+With LLVM MinGW on PATH, CMake, Ninja, Python 3.13 and Node installed, run from the repository root in PowerShell. Use the [pinned Lumen SDK](https://github.com/Experimental1X/Lumen-webkit/releases/tag/webkit-sdk-7c3fb01227f0) archive webkit-sdk-win-x64.zip in the parent folder.
 
 ~~~powershell
-py -3.13 -B tools/test_history.py
-py -3.13 -B tools/test_probe.py
-clang++ -std=c++20 -static -DNOMINMAX tools/test_replication.cpp -o test_replication.exe
-py -3.13 -B tools/test_replication.py ./test_replication.exe
-clang++ -std=c++20 -static -DNOMINMAX tools/test_merge.cpp -o test_merge.exe
-./test_merge.exe
-clang++ -std=c++20 -static -DNOMINMAX tools/test_drive.cpp -o test_drive.exe
-node tools/test_drive.mjs ./test_drive.exe
-windres -I resources resources/browser.rc -O coff -o icon.o
-clang++ -std=c++20 -static tools/test_icon.cpp icon.o -o test_icon.exe -luser32 -lgdi32
-./test_icon.exe
-clang++ -std=c++20 -static -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 tools/test_appearance.cpp icon.o -o test_appearance.exe -luser32 -lgdi32 -ladvapi32
-./test_appearance.exe
-clang++ -std=c++20 -static -DNOMINMAX tools/test_exchange.cpp -o test_exchange.exe
-py -3.13 -B tools/test_native.py .\test_exchange.exe
+$archive = '../webkit-sdk-win-x64.zip'
+if ((Get-FileHash $archive).Hash -ne '8393a203685d741e7b0797d364073d2cd2ddb27915292592e4790409b3c75cdd') { throw 'Unexpected SDK' }
+Expand-Archive $archive ../sdk
+$env:CC='clang'
+$env:CXX='clang++'
+cmake -S . -B ../build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DWEBKIT_SDK_DIR=$((Resolve-Path ../sdk).Path)" -DCHRONOS_COPY_RUNTIME=OFF -DCMAKE_RC_COMPILER=windres
+cmake --build ../build --parallel 1
+py -3.13 -B tools/check_windows.py
+py -3.13 -B tools/package_windows.py $archive '../build/Safari 2.0.exe' ../Safari-2.0-Windows-x64.zip
 ~~~
 
-The tests use synthetic visits only. The full WebKit application has not been built or tested on this branch. The inherited build target is still called Chronos.exe.
+The offline suite uses synthetic data without running WebKit. The packaging check compares the browser and runtime files byte for byte and validates the ZIP. Keep experimental binaries private.
 
-## Original project documentation
-
-# Chronos Compass for Windows (Apple WebKit)
-
-An authentic, ultra-lightweight recreation of Apple Safari for Windows, powered by **Apple WebKit (WebKit2 WinCairo C++)**.
-
-> **No Chromium. No Blink. No Electron. Pure native WebKit.**
-
----
-
-## ✨ Features
-
-- **Apple WebKit Engine**: Powered by WebKit2 with modern CSS, ES6, and intelligent tracking prevention.
-- **macOS Glassmorphic Chrome**:
-  - Borderless window with DWM glass integration and no Windows titlebar.
-  - Interactive macOS traffic light buttons (Close, Minimize, Zoom).
-  - Unified Smart Search Field (domain centering on idle, SSL lock, reader button, reload/stop).
-  - Apple Safari Separate Tab Bar with rounded pill cards, site favicons, circular hover close buttons, and `+` new tab button.
-- **Authentic macOS Sidebar & Settings**:
-  - 📖 **Bookmarks**: Seeded with Apple, Google, YouTube, GitHub, Wikipedia, Reddit, etc., with squircle icons.
-  - 👓 **Reading List**: Save and browse articles with live snippets.
-  - 🕒 **History**: Timestamped browsing history (`12:56 PM`) with one-click **"Clear History…"** action.
-  - ⚙️ **Settings (`chronos:settings`)**: Integrated Settings button at the bottom of the sidebar with authentic macOS Safari multi-tab preferences (General, Tabs, Privacy, Advanced).
-- **Floating Downloads Popover**:
-  - Clicking the toolbar download button opens a floating macOS-style mini panel right beneath the icon.
-  - Intercepts binary downloads (`.msixbundle`, `.zip`, `.exe`, etc.) and downloads them directly without displaying raw binary data.
-  - Shows file icon, truncated filename, progress bar, byte counts, and a magnifier button to **"Show in File Explorer"**.
-- **Chronos Compass Start Page**:
-  - Built-in Favorites grid with glassmorphic cards and Privacy Report.
-
----
-
-## 🏗️ Architecture
-
-- **Language:** C++20
-- **Engine:** WebKit2 (WinCairo port) via `WKViewCreate` and `WKPageRef`
-- **UI & Graphics:** Native Win32 + GDI+ high-DPI rendering
-- **Build System:** CMake + MSVC
-
----
-
-## 📦 Building with GitHub Actions
-
-Every commit to `main` triggers an automated GitHub Actions build:
-1. Downloads the WebKit WinCairo SDK.
-2. Compiles `Chronos.exe` with MSVC C++20.
-3. Bundles `Chronos.exe` with all WebKit runtime DLLs into the `Chronos Compass` folder.
-4. Packages and uploads `Chronos-Compass-Windows-x64.zip` for immediate download.
+See [Takayuushi's original Chronos Compass documentation](https://github.com/Takayuushi/Safari-Windows) for the upstream project and its contributors.

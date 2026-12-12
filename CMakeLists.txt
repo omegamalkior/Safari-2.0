@@ -11,7 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
 set(WEBKIT_SDK_DIR "" CACHE PATH "Extracted WebKit SDK directory containing include/, lib/, runtime/")
-option(CHRONOS_COPY_RUNTIME "Copy WebKit runtime DLLs next to Chronos.exe" ON)
+option(CHRONOS_COPY_RUNTIME "Copy WebKit runtime DLLs next to Safari 2.0.exe" ON)
 
 if (NOT WEBKIT_SDK_DIR OR NOT IS_DIRECTORY "${WEBKIT_SDK_DIR}")
     message(FATAL_ERROR "Set WEBKIT_SDK_DIR to the extracted WebKit SDK directory.")
@@ -62,7 +62,14 @@ target_link_libraries(Chronos PRIVATE
     mfplat
     mf
     mfuuid
+    uuid
 )
+
+set_target_properties(Chronos PROPERTIES OUTPUT_NAME "Safari 2.0")
+if (MINGW)
+    target_compile_definitions(Chronos PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_link_options(Chronos PRIVATE -municode -static)
+endif()
 
 if (MSVC)
     target_compile_options(Chronos PRIVATE /W4 /permissive- /utf-8)
@@ -72,6 +79,6 @@ if (CHRONOS_COPY_RUNTIME)
     add_custom_command(TARGET Chronos POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${WEBKIT_SDK_DIR}/runtime" "$<TARGET_FILE_DIR:Chronos>"
-        COMMENT "Copying WebKit runtime next to Chronos.exe"
+        COMMENT "Copying WebKit runtime next to Safari 2.0.exe"
     )
 endif ()

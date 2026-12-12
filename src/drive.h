@@ -26,8 +26,41 @@ inline bool feed(std::wstring_view name) {
 struct Config {
     fs::path root;
     std::wstring writer;
+    static fs::path settingsFile() {
+        fs::path base=env(L"LOCALAPPDATA");
+        return base.is_absolute()?base/L"SafariTwo"/L"Exchange.cfg":fs::path{};
+    }
+    static Config readSaved(const fs::path& path) {
+        std::error_code ec;
+        if(path.empty() || fs::file_size(path,ec)>65536 || ec) return {};
+        std::ifstream file(path,std::ios::binary);
+        std::string dir,writer;
+        if(!std::getline(file,dir)||!std::getline(file,writer))return {};
+        try {
+            Config c{fs::path(std::u8string(reinterpret_cast<const char8_t*>(dir.data()),dir.size())),std::wstring(writer.begin(),writer.end())};
+            if(!c.root.is_absolute() || (!writer.empty() && (!identifier(c.writer)||writer.size()>60)))return {};
+            return c;
+        } catch (...) {return {};}
+    }
+    bool save(const fs::path& path) const {
+        if(path.empty())return false;
+        std::error_code ec;
+        if(root.empty()){fs::remove(path,ec);return !ec;}
+        if(!root.is_absolute() || (!writer.empty() && (!identifier(writer)||writer.size()>60)))return false;
+        fs::create_directories(path.parent_path(),ec);
+        if(ec)return false;
+        auto tmp=path;tmp+=L".tmp."+std::to_wstring(GetCurrentProcessId());
+        auto utf=root.u8string();
+        std::ofstream file(tmp,std::ios::binary|std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(utf.data()),utf.size());
+        file<<'\n'<<std::string(writer.begin(),writer.end())<<'\n';
+        file.close();
+        if(file && MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return true;
+        fs::remove(tmp,ec);return false;
+    }
     static Config load() {
         Config c{env(L"SAFARI2_DRIVE_DIR"),env(L"SAFARI2_DRIVE_WRITER")};
+        if (c.root.empty()) return readSaved(settingsFile());
         if (!c.root.is_absolute()) return {};
         if (!identifier(c.writer) || c.writer.size()>60) c.writer.clear();
         return c;

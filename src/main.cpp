@@ -82,6 +82,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         g_browser = new safari::Browser();
         if (!g_browser->initialize(hwnd)) {
+            delete g_browser;
+            g_browser=nullptr;
             MessageBoxW(hwnd, L"Failed to initialize Safari 2.0 WebKit engine.", L"Safari 2.0", MB_ICONERROR);
             return -1;
         }
@@ -122,6 +124,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case WM_RBUTTONUP:
+    case WM_MBUTTONUP:
+        if(g_browser)g_browser->onSecondaryClick({(short)LOWORD(lParam),(short)HIWORD(lParam)},msg==WM_MBUTTONUP);
+        return 0;
     case WM_LBUTTONDOWN: {
         POINT pt{ (short)LOWORD(lParam), (short)HIWORD(lParam) };
         if (g_browser) {
@@ -147,6 +153,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL: {
         if (g_browser) {
+            POINT p{(short)LOWORD(lParam),(short)HIWORD(lParam)};
+            ScreenToClient(hwnd,&p);
+            if (msg==WM_MOUSEWHEEL && g_browser->scrollSidebar(p,GET_WHEEL_DELTA_WPARAM(wParam))) return 0;
             HWND hChild = g_browser->activeWebViewHwnd();
             if (hChild && IsWindow(hChild)) {
                 SendMessageW(hChild, msg, wParam, lParam);

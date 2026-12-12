@@ -6,7 +6,9 @@
 #include <WebKit/WKContext.h>
 #include <WebKit/WKContextHistoryClient.h>
 #include "drive.h"
-#include <WebKit/WKPageGroup.h>
+#include <WebKit/WKWebsiteDataStoreRef.h>
+#include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
+#include <WebKit/WKPageUIClient.h>
 #include <WebKit/WKPageConfigurationRef.h>
 #include <WebKit/WKPreferencesRef.h>
 #include <WebKit/WKPreferencesRefPrivate.h>
@@ -21,7 +23,18 @@
 #include <WebKit/WKNavigationResponseRef.h>
 #include <WebKit/WKURLResponse.h>
 #include <WebKit/WKDownloadRef.h>
-#include <WebKit/WKContextDownloadClient.h>
+#include <WebKit/WKDownloadClient.h>
+#include <WebKit/WKNavigationActionRef.h>
+#include <WebKit/WKURLRequest.h>
+#include <WebKit/WKFindOptions.h>
+#include <commdlg.h>
+#include <shobjidl.h>
+#include <vector>
+#include <WebKit/WKArray.h>
+#include <WebKit/WKOpenPanelParametersRef.h>
+#include <WebKit/WKOpenPanelResultListener.h>
+#include <filesystem>
+#include <map>
 #include <algorithm>
 
 namespace safari {
@@ -55,14 +68,14 @@ static void configurePreferences(WKPreferencesRef prefs) {
     // Media & video playback permissions for YouTube / HTML5 streaming
     WKPreferencesSetMediaPlaybackAllowsInline(prefs, true);
     WKPreferencesSetInlineMediaPlaybackRequiresPlaysInlineAttribute(prefs, false);
-    WKPreferencesSetMediaPlaybackRequiresUserGesture(prefs, false);
-    WKPreferencesSetVideoPlaybackRequiresUserGesture(prefs, false);
-    WKPreferencesSetAudioPlaybackRequiresUserGesture(prefs, false);
-    WKPreferencesSetMainContentUserGestureOverrideEnabled(prefs, true);
+    WKPreferencesSetMediaPlaybackRequiresUserGesture(prefs, true);
+    WKPreferencesSetVideoPlaybackRequiresUserGesture(prefs, true);
+    WKPreferencesSetAudioPlaybackRequiresUserGesture(prefs, true);
+    WKPreferencesSetMainContentUserGestureOverrideEnabled(prefs, false);
     WKPreferencesSetMediaUserGestureInheritsFromDocument(prefs, true);
     WKPreferencesSetAllowsPictureInPictureMediaPlayback(prefs, true);
     WKPreferencesSetMediaPreloadingEnabled(prefs, true);
-    WKPreferencesSetInvisibleMediaAutoplayPermitted(prefs, true);
+    WKPreferencesSetInvisibleMediaAutoplayPermitted(prefs, false);
     WKPreferencesSetMediaSourceEnabled(prefs, true);
     WKPreferencesSetSourceBufferChangeTypeEnabled(prefs, true);
 }
@@ -72,6 +85,31 @@ bool WebKitHost::initialize() {
 
     m_context = WKContextCreateWithConfiguration(nullptr);
     if (!m_context) return false;
+    std::filesystem::path base=drive::env(L"LOCALAPPDATA");
+    if(base.is_absolute()) {
+        auto dir=base/L"SafariTwo"/L"WebsiteData";
+        std::error_code ec;
+        std::filesystem::create_directories(dir,ec);
+        if(!ec){
+            auto cfg=WKWebsiteDataStoreConfigurationCreate();
+            auto path=[&](const wchar_t* leaf,auto setter){
+                auto key=WKStringCreateWithUTF8CString(toUtf8((dir/leaf).wstring()).c_str());
+                setter(cfg,key);
+                WKRelease(key);
+            };
+            path(L"Storage",WKWebsiteDataStoreConfigurationSetGeneralStorageDirectory);
+            path(L"Cache",WKWebsiteDataStoreConfigurationSetNetworkCacheDirectory);
+            path(L"IndexedDB",WKWebsiteDataStoreConfigurationSetIndexedDBDatabaseDirectory);
+            path(L"LocalStorage",WKWebsiteDataStoreConfigurationSetLocalStorageDirectory);
+            path(L"CacheStorage",WKWebsiteDataStoreConfigurationSetCacheStorageDirectory);
+            path(L"ServiceWorkers",WKWebsiteDataStoreConfigurationSetServiceWorkerRegistrationDirectory);
+            path(L"Cookies.db",WKWebsiteDataStoreConfigurationSetCookieStorageFile);
+            m_store=WKWebsiteDataStoreCreateWithConfiguration(cfg);
+            WKRelease(cfg);
+        }
+    }
+    if (!m_store) m_store=WKWebsiteDataStoreCreateNonPersistentDataStore();
+    if (!m_store) {shutdown();return false;}
     if (!exchange::folder().empty() || !drive::Config::load().root.empty()) {
         WKContextHistoryClientV0 history{};
         history.populateVisitedLinks = [](WKContextRef ctx, const void*) {
@@ -86,69 +124,12 @@ bool WebKitHost::initialize() {
         WKContextSetHistoryClient(m_context,&history.base);
     }
 
-    WKStringRef groupName = WKStringCreateWithUTF8CString("ChronosCompassPageGroup");
-    m_pageGroup = WKPageGroupCreateWithIdentifier(groupName);
-    WKRelease(groupName);
-
-    m_preferences = WKPageGroupGetPreferences(m_pageGroup);
-    configurePreferences(m_preferences);
-
-    // Set up Download Client to save files to Downloads folder
-    WKContextDownloadClientV0 dlClient = {};
-    dlClient.base.version = 0;
-
-    dlClient.decideDestinationWithSuggestedFilename = [](WKContextRef, WKDownloadRef, WKStringRef filename, bool* allowOverwrite, const void*) -> WKStringRef {
-        std::wstring name = wkStringToWString(filename);
-        if (name.empty()) name = L"download.bin";
-        std::wstring destPath = getDownloadsFolder() + L"\\" + name;
-        if (allowOverwrite) *allowOverwrite = true;
-        return WKStringCreateWithUTF8CString(toUtf8(destPath).c_str());
-    };
-
-    dlClient.didReceiveResponse = [](WKContextRef, WKDownloadRef download, WKURLResponseRef response, const void*) {
-        WKURLRef urlRef = response ? WKURLResponseCopyURL(response) : nullptr;
-        WKStringRef urlStr = urlRef ? WKURLCopyString(urlRef) : nullptr;
-        std::wstring url = wkStringToWString(urlStr);
-        if (urlStr) WKRelease(urlStr);
-        if (urlRef) WKRelease(urlRef);
-
-        int64_t total = response ? WKURLResponseGetExpectedContentLength(response) : 0;
-        WKStringRef suggRef = response ? WKURLResponseCopySuggestedFilename(response) : nullptr;
-        std::wstring name = wkStringToWString(suggRef);
-        if (suggRef) WKRelease(suggRef);
-        if (name.empty()) name = L"download.bin";
-
-        std::wstring destPath = getDownloadsFolder() + L"\\" + name;
-        uintptr_t id = reinterpret_cast<uintptr_t>(download);
-        DownloadsManager::instance().addDownload(id, name, destPath, url, total);
-    };
-
-    dlClient.didReceiveData = [](WKContextRef, WKDownloadRef download, uint64_t length, const void*) {
-        uintptr_t id = reinterpret_cast<uintptr_t>(download);
-        DownloadsManager::instance().updateProgress(id, (int64_t)length, 0);
-    };
-
-    dlClient.didFinish = [](WKContextRef, WKDownloadRef download, const void*) {
-        uintptr_t id = reinterpret_cast<uintptr_t>(download);
-        DownloadsManager::instance().markCompleted(id);
-    };
-
-    dlClient.didFail = [](WKContextRef, WKDownloadRef download, WKErrorRef, const void*) {
-        uintptr_t id = reinterpret_cast<uintptr_t>(download);
-        DownloadsManager::instance().markFailed(id);
-    };
-
-    WKContextSetDownloadClient(m_context, &dlClient.base);
-
     m_initialized = true;
     return true;
 }
 
 void WebKitHost::shutdown() {
-    if (m_pageGroup) {
-        WKRelease(m_pageGroup);
-        m_pageGroup = nullptr;
-    }
+    if(m_store){WKRelease(m_store);m_store=nullptr;}
     if (m_context) {
         WKRelease(m_context);
         m_context = nullptr;
@@ -162,228 +143,24 @@ WebView::~WebView() {
     destroy();
 }
 
-bool WebView::create(HWND parent, const RECT& bounds) {
+bool WebView::create(HWND parent, const RECT& bounds,WKPageConfigurationRef supplied) {
     m_parent = parent;
     WebKitHost& host = WebKitHost::instance();
     if (!host.initialize()) return false;
 
-    WKPageConfigurationRef pageConfig = WKPageConfigurationCreate();
-    WKPageConfigurationSetContext(pageConfig, host.context());
-    WKPageConfigurationSetPageGroup(pageConfig, host.pageGroup());
-
-    // Apply media & autoplay preferences directly to pageConfig
-    configurePreferences(WKPageConfigurationGetPreferences(pageConfig));
-
-    // Inject h264ify & media compatibility shim so YouTube selects hardware-accelerated H.264 (avc1) / AAC (mp4a) Media Foundation streams
-    WKUserContentControllerRef userContent = WKPageConfigurationGetUserContentController(pageConfig);
-    bool createdUserContent = false;
-    if (!userContent) {
-        userContent = WKUserContentControllerCreate();
-        WKPageConfigurationSetUserContentController(pageConfig, userContent);
-        createdUserContent = true;
+    auto pageConfig=supplied?supplied:WKPageConfigurationCreate();
+    if(!pageConfig)return false;
+    if(!supplied){
+        WKPageConfigurationSetContext(pageConfig,host.context());
+        WKPageConfigurationSetWebsiteDataStore(pageConfig,host.dataStore());
+        auto prefs=WKPreferencesCreate();
+        if (!prefs) {WKRelease(pageConfig);return false;}
+        configurePreferences(prefs);
+        WKPageConfigurationSetPreferences(pageConfig,prefs);
+        WKRelease(prefs);
     }
-
-    const char* shimJs = R"js(
-(function() {
-  try {
-    // 1. Safari identity polyfill
-    try {
-      Object.defineProperty(navigator, 'vendor', { get: function() { return 'Apple Computer, Inc.'; }, configurable: true });
-      Object.defineProperty(navigator, 'platform', { get: function() { return 'MacIntel'; }, configurable: true });
-    } catch(e) {}
-
-    // 2. Fullscreen API polyfill
-    try {
-      Object.defineProperty(document, 'fullscreenEnabled', { get: function() { return true; }, configurable: true });
-      Object.defineProperty(document, 'webkitFullscreenEnabled', { get: function() { return true; }, configurable: true });
-      if (!Element.prototype.requestFullscreen && Element.prototype.webkitRequestFullscreen) {
-        Element.prototype.requestFullscreen = Element.prototype.webkitRequestFullscreen;
-      }
-      if (!document.exitFullscreen && document.webkitExitFullscreen) {
-        document.exitFullscreen = document.webkitExitFullscreen;
-      }
-    } catch(fe) {}
-
-    // 3. HTML5 Media compatibility shim
-    if (window.HTMLMediaElement && window.HTMLMediaElement.prototype.canPlayType) {
-      var origCanPlay = window.HTMLMediaElement.prototype.canPlayType;
-      window.HTMLMediaElement.prototype.canPlayType = function(type) {
-        if (!type) return '';
-        var l = type.toLowerCase();
-        if (l.indexOf('avc1') !== -1 || l.indexOf('mp4a') !== -1 ||
-            l.indexOf('video/mp4') !== -1 || l.indexOf('audio/mp4') !== -1 ||
-            l.indexOf('mpegurl') !== -1 || l.indexOf('m3u8') !== -1) {
-          return 'probably';
-        }
-        return origCanPlay.call(this, type);
-      };
-    }
-
-    // 4. YouTube Watch Player Native Direct Stream Connector
-    if (window.location && window.location.hostname && (window.location.hostname.indexOf('youtube.com') !== -1 || window.location.hostname.indexOf('youtube-nocookie.com') !== -1 || window.location.hostname.indexOf('googleapis.com') !== -1)) {
-      var currentConnectedVideoId = null;
-      var isConnecting = false;
-
-      // Clean up YouTube skeleton icons and ensure full scroll expands
-      try {
-        var styleEl = document.createElement('style');
-        styleEl.id = 'chronos-yt-fixes';
-        styleEl.textContent = 'html, body { height: auto !important; min-height: 100vh !important; overflow-y: auto !important; overflow-x: hidden !important; } ' +
-          'ytd-app, #content, #page-manager, #primary, ytd-rich-grid-renderer, #contents { height: auto !important; overflow: visible !important; } ' +
-          '#masthead-skeleton-icons, #masthead-skeleton, #home-page-skeleton, #guide-skeleton, [id*="-skeleton"] { display: none !important; } ' +
-          'yt-icon { background: transparent !important; }';
-        (document.head || document.documentElement).appendChild(styleEl);
-      } catch(se) {}
-
-      function purgeSkeletons() {
-        try {
-          var skels = document.querySelectorAll('#home-page-skeleton, #masthead-skeleton, #masthead-skeleton-icons, #guide-skeleton');
-          for (var i = 0; i < skels.length; i++) {
-            skels[i].remove();
-          }
-        } catch(e) {}
-      }
-      setInterval(purgeSkeletons, 300);
-      document.addEventListener('DOMContentLoaded', purgeSkeletons);
-
-      // Unpause video on user gesture if WebKit autoplay policy requires consent
-      document.addEventListener('click', function() {
-        try {
-          var v = document.querySelector('video.video-stream.html5-main-video') || document.querySelector('video');
-          if (v && v.paused && v.src) {
-            v.play().catch(function() {});
-          }
-        } catch(e) {}
-      }, true);
-
-      function getVideoId() {
-        try {
-          var u = new URL(window.location.href);
-          if (u.searchParams && u.searchParams.has('v')) return u.searchParams.get('v');
-          if (u.pathname.indexOf('/shorts/') === 0) return u.pathname.substring(8).split('?')[0];
-          if (u.pathname.indexOf('/embed/') === 0) return u.pathname.substring(7).split('?')[0];
-        } catch(e) {}
-        var match = window.location.search.match(/[?&]v=([^&]+)/);
-        if (match) return match[1];
-        var path = window.location.pathname;
-        if (path.indexOf('/embed/') === 0) return path.split('/')[2];
-        if (path.indexOf('/shorts/') === 0) return path.split('/')[2];
-        return null;
-      }
-
-      async function connectStream() {
-        var vid = getVideoId();
-        if (!vid) {
-          currentConnectedVideoId = null;
-          return;
-        }
-        if (vid === currentConnectedVideoId || isConnecting) return;
-        isConnecting = true;
-
-        try {
-          var payload = {
-            context: {
-              client: {
-                clientName: 'ANDROID',
-                clientVersion: '21.26.364',
-                androidSdkVersion: 30,
-                osName: 'Android',
-                osVersion: '11',
-                hl: 'en',
-                timeZone: 'UTC',
-                utcOffsetMinutes: 0
-              }
-            },
-            videoId: vid,
-            playbackContext: {
-              contentPlaybackContext: {
-                html5Preference: 'HTML5_PREF_WANTS'
-              }
-            },
-            contentCheckOk: true,
-            racyCheckOk: true
-          };
-
-          var res = await fetch('https://www.youtube.com/youtubei/v1/player', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-YouTube-Client-Name': '3',
-              'X-YouTube-Client-Version': '21.26.364'
-            },
-            body: JSON.stringify(payload)
-          });
-
-          var data = await res.json();
-          var formats = data && data.streamingData && data.streamingData.formats;
-          if (formats && formats.length > 0) {
-            var best = formats.find(function(f) { return f.itag === 22 && f.url; }) ||
-                       formats.find(function(f) { return f.itag === 18 && f.url; }) ||
-                       formats.find(function(f) { return f.url; }) ||
-                       formats[0];
-            if (best && best.url) {
-              var streamUrl = best.url;
-              currentConnectedVideoId = vid;
-
-              var attachAttempts = 0;
-              var attachInterval = setInterval(function() {
-                attachAttempts++;
-                var video = document.querySelector('video.video-stream.html5-main-video') || document.querySelector('video');
-                if (video) {
-                  if (video.src !== streamUrl) {
-                    video.src = streamUrl;
-                    video.load();
-                    video.play().catch(function() {});
-                  }
-                  var spinner = document.querySelector('.ytp-spinner');
-                  if (spinner) spinner.style.setProperty('display', 'none', 'important');
-                  var errorScreen = document.querySelector('.ytp-error');
-                  if (errorScreen) errorScreen.style.setProperty('display', 'none', 'important');
-                  clearInterval(attachInterval);
-                } else if (attachAttempts > 50) {
-                  clearInterval(attachInterval);
-                }
-              }, 100);
-            }
-          }
-        } catch (e) {
-        } finally {
-          isConnecting = false;
-        }
-      }
-
-      window.addEventListener('yt-navigate-finish', function() {
-        currentConnectedVideoId = null;
-        connectStream();
-      });
-      window.addEventListener('yt-page-data-updated', connectStream);
-      window.addEventListener('popstate', function() {
-        connectStream();
-      });
-      document.addEventListener('DOMContentLoaded', connectStream);
-      setInterval(function() {
-        var vid = getVideoId();
-        if (vid && vid !== currentConnectedVideoId) {
-          connectStream();
-        }
-      }, 500);
-    }
-  } catch(e) {}
-})();
-)js";
-
-    WKStringRef scriptStr = WKStringCreateWithUTF8CString(shimJs);
-    WKUserScriptRef userScript = WKUserScriptCreateWithSource(scriptStr, kWKInjectAtDocumentStart, false);
-    WKUserContentControllerAddUserScript(userContent, userScript);
-    WKRelease(userScript);
-    WKRelease(scriptStr);
-
-    if (createdUserContent) {
-        WKRelease(userContent);
-    }
-
-    m_view = WKViewCreate(bounds, pageConfig, parent);
-    WKRelease(pageConfig);
+    m_view=WKViewCreate(bounds,pageConfig,parent);
+    if(!supplied) WKRelease(pageConfig);
 
     if (!m_view) return false;
 
@@ -393,11 +170,63 @@ bool WebView::create(HWND parent, const RECT& bounds) {
 
     m_page = WKViewGetPage(m_view);
 
-    // Initialize custom user agent
-    updateCustomUserAgentForUrl(L"");
+    if (!m_page) { destroy(); return false; }
 
     setupNavigationClient();
-    setupPolicyClient();
+    WKPageUIClientV13 ui{};
+    ui.base.version=13;
+    ui.base.clientInfo=this;
+    ui.runOpenPanel=[](WKPageRef,WKFrameRef,WKOpenPanelParametersRef params,
+                       WKOpenPanelResultListenerRef listener,const void* info){
+        const auto* view=static_cast<const WebView*>(info);
+        HWND owner=GetAncestor(view->window(),GA_ROOT);
+        IFileOpenDialog* dialog=nullptr;
+        if (!owner || !IsWindowVisible(view->window()) || WKOpenPanelParametersGetAllowsDirectories(params) ||
+            FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)))) {
+            WKOpenPanelResultListenerCancel(listener);
+            return;
+        }
+        DWORD flags=FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT|FOS_NOCHANGEDIR;
+        if (WKOpenPanelParametersGetAllowsMultipleFiles(params)) flags|=FOS_ALLOWMULTISELECT;
+        dialog->SetTitle(L"Choose files to upload");
+        IShellItemArray* items=nullptr;
+        DWORD count=0;
+        std::vector<WKTypeRef> urls;
+        if (SUCCEEDED(dialog->SetOptions(flags)) && SUCCEEDED(dialog->Show(owner)) &&
+            SUCCEEDED(dialog->GetResults(&items)) && SUCCEEDED(items->GetCount(&count))) {
+            for (DWORD i=0;i<count;++i) {
+                IShellItem* item=nullptr;
+                if (FAILED(items->GetItemAt(i,&item))) break;
+                PWSTR url=nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_URL,&url))) {
+                    if (wcsncmp(url,L"file://",7)==0)
+                        if (auto ref=WKURLCreateWithUTF8CString(toUtf8(url).c_str())) urls.push_back(ref);
+                    CoTaskMemFree(url);
+                }
+                item->Release();
+            }
+        }
+        if (items) items->Release();
+        dialog->Release();
+        if (urls.empty() || urls.size()!=count) WKOpenPanelResultListenerCancel(listener);
+        else {
+            auto files=WKArrayCreate(urls.data(),urls.size());
+            auto types=WKOpenPanelParametersCopyAllowedMIMETypes(params);
+            WKOpenPanelResultListenerChooseFiles(listener,files,types);
+            if (types) WKRelease(types);
+            WKRelease(files);
+        }
+        for (auto url:urls) WKRelease(url);
+    };
+    ui.createNewPage=[](WKPageRef,WKPageConfigurationRef cfg,WKNavigationActionRef action,WKWindowFeaturesRef,const void* info)->WKPageRef{
+        auto self=static_cast<const WebView*>(info);
+        if (!action || !WKNavigationActionHasUnconsumedUserGesture(action) || !self->onNewPage) return nullptr;
+        auto page=self->onNewPage(cfg);
+        if (page) WKRetain(page);
+        return page;
+    };
+    WKPageSetPageUIClient(m_page,&ui.base);
+
     return true;
 }
 
@@ -406,7 +235,12 @@ void WebView::destroy() {
         HWND w = WKViewGetWindow(m_view);
         if (w) ShowWindow(w, SW_HIDE);
         WKViewSetIsInWindow(m_view, false);
-        // Do not call WKRelease(m_view) on shutdown to prevent WebKit worker thread crash
+        if (m_page && !WKPageIsClosed(m_page)) {
+            WKPageSetPageNavigationClient(m_page,nullptr);
+            WKPageSetPageUIClient(m_page,nullptr);
+            WKPageClose(m_page);
+        }
+        WKRelease(m_view);
         m_view = nullptr;
         m_page = nullptr;
     }
@@ -461,20 +295,10 @@ void WebView::setFocus() {
     }
 }
 
-void WebView::updateCustomUserAgentForUrl(const std::wstring&) {
-    if (!m_page) return;
-    // Standard macOS Safari User-Agent matching the working ChatGPT WebKit build
-    WKStringRef ua = WKStringCreateWithUTF8CString(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
-    );
-    WKPageSetCustomUserAgent(m_page, ua);
-    WKRelease(ua);
-}
-
 void WebView::loadUrl(const std::wstring& targetUrl) {
+    m_failedUrl.clear();
     if (!m_page) return;
 
-    updateCustomUserAgentForUrl(targetUrl);
 
     std::string utf8 = toUtf8(targetUrl);
     WKURLRef urlRef = WKURLCreateWithUTF8CString(utf8.c_str());
@@ -500,6 +324,7 @@ void WebView::goForward() {
 }
 
 void WebView::reload() {
+    if(!m_failedUrl.empty()){auto retry=m_failedUrl;m_failedUrl.clear();loadUrl(retry);return;}
     if (m_page) WKPageReload(m_page);
 }
 
@@ -552,92 +377,121 @@ std::wstring WebView::url() const {
     return result;
 }
 
+void WebView::find(const std::wstring& text,bool backwards) {
+    if (!m_page) return;
+    if (text.empty()) { WKPageHideFindUI(m_page); return; }
+    auto needle=WKStringCreateWithUTF8CString(toUtf8(text).c_str());
+    WKPageFindString(m_page,needle,kWKFindOptionsCaseInsensitive|kWKFindOptionsWrapAround|
+        kWKFindOptionsShowFindIndicator|kWKFindOptionsShowHighlight|(backwards?kWKFindOptionsBackwards:0),1000);
+    WKRelease(needle);
+}
+
+static std::map<WKDownloadRef,uint64_t> transfers;
+static uint64_t nextTransfer=1;
+static void attachDownload(WKDownloadRef download) {
+    if (!download || transfers.contains(download)) return;
+    WKDownloadClientV0 client{};
+    client.decideDestinationWithResponse=[](WKDownloadRef d,WKURLResponseRef response,WKStringRef suggestion,const void*) -> WKStringRef {
+        auto name=wkStringToWString(suggestion);
+        name.erase(0,name.find_last_of(L"\\/")+1);
+        for (auto& ch:name) if (ch<32 || wcschr(L":*?\"<>|",ch)) ch=L'_';
+        if (name.empty() || name==L"." || name==L"..") name=L"download.bin";
+        wchar_t path[32768]{};
+        wcsncpy_s(path,name.c_str(),_TRUNCATE);
+        OPENFILENAMEW dialog{sizeof(dialog)};
+        dialog.hwndOwner=GetActiveWindow();
+        dialog.lpstrTitle=L"Save download";
+        dialog.lpstrFilter=L"All files\0*.*\0\0";
+        dialog.lpstrFile=path;
+        dialog.nMaxFile=32768;
+        dialog.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT|OFN_EXPLORER;
+        if (!GetSaveFileNameW(&dialog)) return nullptr;
+        auto url=response?WKURLResponseCopyURL(response):nullptr;
+        auto text=url?WKURLCopyString(url):nullptr;
+        auto source=wkStringToWString(text);
+        if (text) WKRelease(text);
+        if (url) WKRelease(url);
+        auto id=nextTransfer++;
+        transfers[d]=id;
+        auto& manager=DownloadsManager::instance();
+        manager.addDownload(id,std::filesystem::path(path).filename().wstring(),path,source,
+            response?WKURLResponseGetExpectedContentLength(response):0);
+        return WKStringCreateWithUTF8CString(toUtf8(path).c_str());
+    };
+    client.didWriteData=[](WKDownloadRef d,long long bytes,long long,long long total,const void*){
+        if (auto i=transfers.find(d); i!=transfers.end()) DownloadsManager::instance().updateProgress(i->second,bytes,total);
+    };
+    client.didFinish=[](WKDownloadRef d,const void*){
+        if(auto entry=transfers.extract(d); !entry.empty()) DownloadsManager::instance().markCompleted(entry.mapped());
+    };
+    client.didFailWithError=[](WKDownloadRef d,WKErrorRef,WKDataRef,const void*){
+        if(auto entry=transfers.extract(d); !entry.empty()) DownloadsManager::instance().markFailed(entry.mapped());
+    };
+    WKDownloadSetClient(download,&client.base);
+}
+
+void WebView::cancelDownload(uint64_t id) {
+    for (auto it=transfers.begin();it!=transfers.end();++it) {
+        if (it->second!=id) continue;
+        auto download=it->first;
+        transfers.erase(it);
+        WKDownloadCancel(download,nullptr,[](WKDataRef,const void*){});
+        DownloadsManager::instance().cancelDownload(id);
+        return;
+    }
+}
+
 void WebView::setupNavigationClient() {
     if (!m_page) return;
-
-    WKPageNavigationClientV0 client = {};
-    client.base.version = 0;
+    WKPageNavigationClientV3 client{};
+    client.base.version = 3;
     client.base.clientInfo = this;
-
     client.didStartProvisionalNavigation = didStartProvisionalNavigation;
     client.didCommitNavigation = didCommitNavigation;
     client.didFinishNavigation = didFinishNavigation;
     client.didFailNavigation = didFailNavigation;
     client.didFailProvisionalNavigation = didFailNavigation;
-
-    WKPageSetPageNavigationClient(m_page, &client.base);
-}
-
-void WebView::setupPolicyClient() {
-    if (!m_page) return;
-
-    WKPagePolicyClientV1 policy = {};
-    policy.base.version = 1;
-    policy.base.clientInfo = this;
-    policy.decidePolicyForResponse = decidePolicyForResponse;
-
-    WKPageSetPagePolicyClient(m_page, &policy.base);
-}
-
-void WebView::decidePolicyForResponse(WKPageRef, WKFrameRef, WKURLResponseRef response, WKURLRequestRef, bool canShowMIMEType, WKFramePolicyListenerRef listener, WKTypeRef, const void* clientInfo) {
-    auto* self = static_cast<WebView*>(const_cast<void*>(clientInfo));
-    WKStringRef mimeRef = response ? WKURLResponseCopyMIMEType(response) : nullptr;
-    std::wstring mime = wkStringToWString(mimeRef);
-    if (mimeRef) WKRelease(mimeRef);
-
-    WKURLRef urlRef = response ? WKURLResponseCopyURL(response) : nullptr;
-    WKStringRef urlStr = urlRef ? WKURLCopyString(urlRef) : nullptr;
-    std::wstring url = wkStringToWString(urlStr);
-    if (urlStr) WKRelease(urlStr);
-    if (urlRef) WKRelease(urlRef);
-
-    // Internal pages must never be treated as downloads
-    if (url.starts_with(L"chronos:") || url.starts_with(L"safari:") || url.starts_with(L"about:")) {
-        WKFramePolicyListenerUse(listener);
-        return;
-    }
-
-    std::wstring lower = url;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-
-    bool isDownload = false;
-    if (lower.ends_with(L".zip") || lower.ends_with(L".msixbundle") || lower.ends_with(L".exe") ||
-        lower.ends_with(L".msi") || lower.ends_with(L".7z") || lower.ends_with(L".rar") ||
-        lower.ends_with(L".tar") || lower.ends_with(L".gz") || lower.ends_with(L".iso") ||
-        lower.ends_with(L".dmg") || lower.ends_with(L".pkg") || lower.ends_with(L".bin") ||
-        mime == L"application/octet-stream" || mime == L"application/x-msdownload" ||
-        mime == L"application/x-msixbundle" || mime == L"application/zip") {
-        isDownload = true;
-    }
-
-    if (!canShowMIMEType || isDownload) {
-        WKFramePolicyListenerDownload(listener);
-        if (self && self->onDownloadStarted) {
-            self->onDownloadStarted();
+    client.decidePolicyForNavigationAction=[](WKPageRef,WKNavigationActionRef action,WKFramePolicyListenerRef listener,WKTypeRef,const void* info){
+        auto self=static_cast<WebView*>(const_cast<void*>(info));
+        auto req=WKNavigationActionCopyRequest(action);
+        auto url=req?WKURLRequestCopyURL(req):nullptr;
+        auto str=url?WKURLCopyString(url):nullptr;
+        auto target=wkStringToWString(str);
+        if(str) WKRelease(str);
+        if(url) WKRelease(url);
+        if(req) WKRelease(req);
+        if(target.starts_with(L"chronos:") || target.starts_with(L"safari:")){
+            auto command=target.substr(target.find(L':')+1);
+            if(command!=L"error" && command!=L"start" && command!=L"downloads" && !command.starts_with(L"settings")){
+                auto current=self->url();
+                WKFramePolicyListenerIgnore(listener);
+                if (current.starts_with(L"chronos:") || current.starts_with(L"safari:")){
+                    if (command==L"retry")self->reload();
+                    else if(self->onUrlChanged) self->onUrlChanged(target);
+                }
+                return;
+            }
         }
-    } else {
-        WKFramePolicyListenerUse(listener);
-    }
+        if (WKNavigationActionShouldPerformDownload(action)) WKFramePolicyListenerDownload(listener);
+        else WKFramePolicyListenerUse(listener);
+    };
+    client.decidePolicyForNavigationResponse=[](WKPageRef,WKNavigationResponseRef nav,WKFramePolicyListenerRef listener,WKTypeRef,const void*){
+        auto response=WKNavigationResponseCopyResponse(nav);
+        bool attachment=response && WKURLResponseIsAttachment(response);
+        if (response) WKRelease(response);
+        if (attachment || !WKNavigationResponseCanShowMIMEType(nav)) WKFramePolicyListenerDownload(listener);
+        else WKFramePolicyListenerUse(listener);
+    };
+    client.navigationActionDidBecomeDownload=[](WKPageRef,WKNavigationActionRef,WKDownloadRef d,const void*){attachDownload(d);};
+    client.navigationResponseDidBecomeDownload=[](WKPageRef,WKNavigationResponseRef,WKDownloadRef d,const void*){attachDownload(d);};
+    client.contextMenuDidCreateDownload=[](WKPageRef,WKDownloadRef d,const void*){attachDownload(d);};
+    WKPageSetPageNavigationClient(m_page, &client.base);
 }
 
 void WebView::didStartProvisionalNavigation(WKPageRef page, WKNavigationRef, WKTypeRef, const void* clientInfo) {
     auto* self = static_cast<WebView*>(const_cast<void*>(clientInfo));
     self->m_isLoading = true;
     if (self->onLoadingChanged) self->onLoadingChanged(true);
-
-    // Only dispatch provisional navigation URL updates for internal action commands (e.g. chronos:pause?id=...)
-    // so they can be intercepted immediately. Regular URLs update on commit/finish, eliminating infinite reloads.
-    WKURLRef provRef = WKPageCopyProvisionalURL(page);
-    if (provRef) {
-        WKStringRef strRef = WKURLCopyString(provRef);
-        std::wstring provUrl = wkStringToWString(strRef);
-        if (strRef) WKRelease(strRef);
-        WKRelease(provRef);
-        self->updateCustomUserAgentForUrl(provUrl);
-        if (!provUrl.empty() && provUrl.find(L"?") != std::wstring::npos && self->onUrlChanged) {
-            self->onUrlChanged(provUrl);
-        }
-    }
 
     if (self->onNavStateChanged) self->onNavStateChanged();
 }
@@ -655,20 +509,26 @@ void WebView::didFinishNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const v
     if (self->onLoadingChanged) self->onLoadingChanged(false);
     if (self->onTitleChanged) self->onTitleChanged(self->title());
     const auto completed=self->url();
+    if(isWebUrl(completed))self->m_failedUrl.clear();
     if (self->onVisitFinished) self->onVisitFinished(completed);
     if (self->onUrlChanged) self->onUrlChanged(completed);
     if (self->onNavStateChanged) self->onNavStateChanged();
 }
 
-void WebView::didFailNavigation(WKPageRef, WKNavigationRef, WKErrorRef, WKTypeRef, const void* clientInfo) {
+void WebView::didFailNavigation(WKPageRef, WKNavigationRef, WKErrorRef error, WKTypeRef, const void* clientInfo) {
     auto* self = static_cast<WebView*>(const_cast<void*>(clientInfo));
     self->m_isLoading = false;
     if (self->onLoadingChanged) self->onLoadingChanged(false);
     if (self->onNavStateChanged) self->onNavStateChanged();
 
-    // Render a polished Safari-styled error page for failed web navigations
-    std::wstring curUrl = self->url();
-    if (!curUrl.empty() && (curUrl.starts_with(L"http://") || curUrl.starts_with(L"https://"))) {
+    if(!error || WKErrorGetErrorCode(error)==kWKErrorCodeFrameLoadInterruptedByPolicyChange || WKErrorGetErrorCode(error)==-999) return;
+    auto failing=WKErrorCopyFailingURL(error);
+    auto str=failing?WKURLCopyString(failing):nullptr;
+    auto curUrl=wkStringToWString(str);
+    if(str)WKRelease(str);
+    if(failing)WKRelease(failing);
+    if(isWebUrl(curUrl)) {
+        self->m_failedUrl=curUrl;
         std::string errHtml =
             "<!DOCTYPE html><html><head><meta charset='utf-8'>"
             "<style>"
@@ -682,9 +542,9 @@ void WebView::didFailNavigation(WKPageRef, WKNavigationRef, WKErrorRef, WKTypeRe
             "<div class='icon'>⚠️</div>"
             "<h1>Safari Can't Open the Page</h1>"
             "<p>The page could not be opened because the server stopped responding or the network connection was interrupted.</p>"
-            "<a class='btn' href='javascript:location.reload()'>Try Again</a>"
+            "<a class='btn' href='chronos:retry'>Try Again</a>"
             "</body></html>";
-        self->loadHtml(errHtml, toUtf8(curUrl));
+        self->loadHtml(errHtml, "chronos:error");
     }
 }
 
