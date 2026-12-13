@@ -64,9 +64,14 @@ Browser::~Browser() {
 
 std::string Browser::startPage() const {
     prefs::Library::List favorites;
-    for(auto& b:m_bookmarks) favorites.emplace_back(b.title,b.url);
+    std::unordered_set<std::wstring> marks;
+    for(auto& b:m_bookmarks) {
+        favorites.emplace_back(b.title,b.url);
+        auto key=visitedKey(b.url);
+        if(m_visited.contains(key)) marks.insert(std::move(key));
+    }
     return getStartPageHtml(favorites,m_drive.root.empty()?"History exchange is off":
-        m_unavailable?"History exchange needs attention":m_drive.writer.empty()?"History exchange: receive only":"History exchange: sending and receiving",m_visited,m_phone.root.empty()?nullptr:&m_snapshot);
+        m_unavailable?"History exchange needs attention":m_drive.writer.empty()?"History exchange: receive only":"History exchange: sending and receiving",marks,m_phone.root.empty()?nullptr:&m_snapshot);
 }
 
 static std::filesystem::path choosePrivateFolder(HWND m_hwnd,const wchar_t* title) {
@@ -387,7 +392,7 @@ bool Browser::initialize(HWND hwnd) {
     for (auto& [url,time] : latest) ordered.emplace_back(time,url);
     std::sort(ordered.rbegin(),ordered.rend());
     for (auto& [time,url] : ordered) {
-        if (m_visited.size()<100000) m_visited.insert(visitedKey(toUtf16(url)));
+        indexVisit(toUtf16(url),time);
         if (m_history.size()>=200) continue;
         HistoryItem item{};
         item.stamp=time;
@@ -697,7 +702,7 @@ void Browser::handleInternalUrl(size_t tabIdx, const std::wstring& target) {
         return;
     }
     if (target == L"chronos:clear_all_data" || target == L"safari:clear_all_data") {
-        m_history.clear(); m_visited.clear(); updateStartPages(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
+        m_history.clear(); m_visited.clear(); m_results.clear(); m_resultQuery.clear(); updateStartPages(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
         if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
         DownloadsManager::instance().clearCompleted();
         m_tabs[tabIdx].webView->loadHtml(getSettingsPageHtml(m_settings), "chronos:settings#privacy");
@@ -748,7 +753,7 @@ void Browser::recordHistory(const std::wstring& title, const std::wstring& url) 
     auto utf8=toUtf8(url);
     exchange::record(utf8);
     auto key=visitedKey(url);
-    if (m_visited.size()<100000 && m_visited.insert(key).second) {
+    if (indexVisit(key,drive::now())) {
         for (size_t i=0;i<24 && i<m_bookmarks.size();++i) {
             if (visitedKey(m_bookmarks[i].url)==key) { updateStartPages(); break; }
         }
@@ -812,8 +817,8 @@ void Browser::mergeDrive(drive::Batch batch) {
     for (auto& row: batch.unsent) if (m_pending.size()<512) m_pending.push_back(std::move(row));
     auto ctx=WebKitHost::instance().context();
     auto previous=batch.visits.empty()?0u:favoriteMarks();
-    const auto shown=mergeVisits(m_history,batch.visits,m_cleared,[this,ctx](const std::string& url) {
-        if (m_visited.size()<100000) m_visited.insert(visitedKey(toUtf16(url)));
+    const auto shown=mergeVisits(m_history,batch.visits,m_cleared,[this,ctx](const std::string& url,long long stamp) {
+        indexVisit(toUtf16(url),stamp);
         if (ctx) {
             if (auto link=WKStringCreateWithUTF8CString(url.c_str())) {
                 WKContextAddVisitedLink(ctx,link);
@@ -824,7 +829,7 @@ void Browser::mergeDrive(drive::Batch batch) {
     if (drive::env(L"SAFARI2_SILENT_TEST")==L"1")
         SetPropW(m_hwnd,L"S2TestHistory",reinterpret_cast<HANDLE>(m_history.size()));
     if (before!=m_unavailable || (!batch.visits.empty() && previous!=favoriteMarks())) updateStartPages();
-    if (shown || before!=m_unavailable) InvalidateRect(m_hwnd,nullptr,FALSE);
+    if (shown || before!=m_unavailable || (!batch.visits.empty() && !m_sidebarSearchQuery.empty())) InvalidateRect(m_hwnd,nullptr,FALSE);
 }
 
 void Browser::toggleSidebar() {
@@ -1352,7 +1357,7 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
 
         int curY = 150;
         size_t skip=m_skip;
-        for (const auto& h : m_history) {
+        for (const auto& h : historyRows()) {
             if (!matches(h.title,h.url)) continue;
             if (skip) {--skip;continue;}
             if (curY > height - 60) break;
@@ -1709,7 +1714,7 @@ bool Browser::scrollSidebar(POINT pt,int delta){
     };
     if(m_activeSidebarTab==SidebarTab::Bookmarks)adjust(m_bookmarks,34);
     else if(m_activeSidebarTab==SidebarTab::ReadingList)adjust(m_readingList,58);
-    else adjust(m_history,30);
+    else adjust(historyRows(),30);
     InvalidateRect(m_hwnd,&m_sidebarRect,FALSE);return true;
 }
 
@@ -1756,7 +1761,7 @@ void Browser::onSecondaryClick(POINT pt,bool middle) {
     };
     if(m_activeSidebarTab==SidebarTab::Bookmarks)handle(m_bookmarks,34,true);
     else if(m_activeSidebarTab==SidebarTab::ReadingList)handle(m_readingList,58,true);
-    else handle(m_history,30,false);
+    else handle(historyRows(),30,false);
 }
 
 void Browser::onMouseDown(POINT pt) {
@@ -2013,7 +2018,7 @@ void Browser::onMouseDown(POINT pt) {
             return;
         }
         if (m_activeSidebarTab == SidebarTab::History && PtInRect(&m_btnClearHistoryRect, pt)) {
-            m_history.clear(); m_visited.clear(); updateStartPages(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
+            m_history.clear(); m_visited.clear(); m_results.clear(); m_resultQuery.clear(); updateStartPages(); m_skip=0; m_closed.clear(); m_cleared=drive::now();
             if (auto ctx=WebKitHost::instance().context()) WKContextClearVisitedLinks(ctx);
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
@@ -2049,7 +2054,7 @@ void Browser::onMouseDown(POINT pt) {
         } else if (m_activeSidebarTab == SidebarTab::History) {
             int curY = 150;
         size_t skip=m_skip;
-            for (const auto& h : m_history) {
+            for (const auto& h : historyRows()) {
             if (!matches(h.title,h.url)) continue;
             if (skip) {--skip;continue;}
                 RECT r{ 12, curY, m_sidebarWidth - 12, curY + 28 };
@@ -2256,6 +2261,83 @@ bool Browser::isHitInteractive(POINT pt) const {
     return false;
 }
 
+bool Browser::indexVisit(const std::wstring& url,long long stamp) {
+    if (url.empty()) return false;
+    auto it=m_visited.find(url);
+    if (it==m_visited.end() && m_visited.size()>=100000) return false;
+    m_resultQuery.clear();
+    if (it!=m_visited.end()) {
+        it->second=std::max(it->second,stamp);
+        return false;
+    }
+    m_visited.emplace(url,stamp);
+    return true;
+}
+
+// Keep the recent list small. Search all indexed URLs only when the query
+// or history changes, with the same results for drawing, scrolling and clicks.
+std::vector<HistoryItem>& Browser::historyRows() {
+    if (m_sidebarSearchQuery.empty()) return m_history;
+    if (m_resultQuery==m_sidebarSearchQuery) return m_results;
+    m_resultQuery=m_sidebarSearchQuery;
+    m_results.clear();
+    std::unordered_set<std::wstring> recent;
+    for (auto& h:m_history) {
+        recent.insert(h.url);
+        if (matches(h.title,h.url)) m_results.push_back(h);
+    }
+    if (m_results.size()==200) return m_results;
+    using Entry=decltype(m_visited)::value_type;
+    std::vector<const Entry*> older;
+    for (auto& entry:m_visited) {
+        if (!recent.contains(entry.first) && matches({},entry.first))
+            older.push_back(&entry);
+    }
+    size_t count=std::min(200-m_results.size(),older.size());
+    std::partial_sort(older.begin(),older.begin()+count,older.end(),[](auto a,auto b){
+        if(a->second!=b->second) return a->second>b->second;
+        return a->first<b->first;
+    });
+    for(size_t i=0;i<count;++i) {
+        auto& [url,stamp]=*older[i];
+        HistoryItem h{};
+        h.url=url;h.title=h.domain=extractDomain(url);h.stamp=stamp;
+        ULARGE_INTEGER ticks{};
+        ticks.QuadPart=116444736000000000ULL+stamp*10ULL;
+        FILETIME utc{ticks.LowPart,ticks.HighPart},local{};
+        if(FileTimeToLocalFileTime(&utc,&local) && FileTimeToSystemTime(&local,&h.time))
+            m_results.push_back(std::move(h));
+    }
+    return m_results;
+}
+
+// Explicit Tab completion never sends a request. Enter still confirms navigation.
+bool Browser::completeAddress(HWND edit) const {
+    if (m_finding || edit!=m_editAddress) return false;
+    const int length=GetWindowTextLengthW(edit);
+    if (length<2 || length>=2047) return false;
+    wchar_t input[2048]{};
+    GetWindowTextW(edit,input,2048);
+    std::wstring_view prefix(input);
+    if(prefix.find_first_of(L" \t\r\n")!=prefix.npos) return false;
+    const std::wstring* best=nullptr;
+    long long latest=0;
+    for (auto& [url,stamp]:m_visited) {
+        if(url.size()>2047 || stamp<latest || (!url.starts_with(L"https://") && !url.starts_with(L"http://"))) continue;
+        std::wstring_view address(url);
+        if(prefix.find(L"://")==prefix.npos) {
+            address.remove_prefix(url.starts_with(L"https://")?8:7);
+            if(address.starts_with(L"www.") && !prefix.starts_with(L"www.")) address.remove_prefix(4);
+        }
+        if(address.size()<prefix.size() || CompareStringOrdinal(address.data(),length,input,length,TRUE)!=CSTR_EQUAL) continue;
+        if(!best || stamp>latest || url<*best) {best=&url;latest=stamp;}
+    }
+    if(!best) return false;
+    SetWindowTextW(edit,best->c_str());
+    SendMessageW(edit,EM_SETSEL,best->size(),best->size());
+    return true;
+}
+
 void Browser::searchChanged(HWND input) {
     if (!input || input!=m_editSidebarSearch) return;
     wchar_t query[257]{};
@@ -2280,6 +2362,8 @@ LRESULT CALLBACK Browser::editSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, L
     auto* self = (Browser*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
     if (msg == WM_KEYDOWN) {
+        if (wParam==VK_TAB && self && !(GetKeyState(VK_CONTROL)&0x8000) &&
+            !(GetKeyState(VK_SHIFT)&0x8000) && self->completeAddress(hwnd)) return 0;
         if (wParam == VK_RETURN) {
             wchar_t buffer[2048] = { 0 };
             GetWindowTextW(hwnd, buffer, 2048);
@@ -2303,7 +2387,7 @@ LRESULT CALLBACK Browser::editSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, L
         if (self) InvalidateRect(self->m_hwnd, nullptr, FALSE);
     }
 
-    if(msg==WM_CHAR && (wParam==VK_RETURN || wParam==VK_ESCAPE))return 0;
+    if(msg==WM_CHAR && (wParam==VK_RETURN || wParam==VK_ESCAPE || wParam==VK_TAB))return 0;
     return CallWindowProcW(self->m_origEditProc, hwnd, msg, wParam, lParam);
 }
 

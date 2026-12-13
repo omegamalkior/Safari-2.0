@@ -9,7 +9,7 @@ using namespace safari;
 int main() {
     std::vector<HistoryItem> sidebar;
     std::set<std::string> links;
-    auto callback=[&](const auto& u){links.insert(u);};
+    auto callback=[&](const auto& u,long long){links.insert(u);};
     drive::Rows input;
     for(int i=300;i>0;--i)
         input.emplace_back(i,"https://synthetic.example/"+std::to_string(i));

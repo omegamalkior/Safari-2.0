@@ -19,7 +19,7 @@ int main(int argc,char** argv) {
     int forwarded=0;
     auto poll=[&]{
         auto batch=reader.poll(cfg);
-        return mergeVisits(rows,batch.visits,0,[&](const std::string& url){
+        return mergeVisits(rows,batch.visits,0,[&](const std::string& url,long long){
             ++forwarded;
             seen.insert(visitedKey(toUtf16(url)));
         });

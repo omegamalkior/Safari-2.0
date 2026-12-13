@@ -16,7 +16,7 @@ size_t mergeVisits(std::vector<HistoryItem>& history,const drive::Rows& visits,l
     size_t shown=0;
     for (const auto& [stamp,url] : visits) {
         if (stamp<=cleared) continue;
-        visit(url);
+        visit(url,stamp);
         if (shown>=200 || (history.size()>=200 && stamp<=history.back().stamp)) continue;
         HistoryItem item{};
         item.stamp=stamp;

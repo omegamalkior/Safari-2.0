@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <unordered_set>
+#include <unordered_map>
 #include <future>
 #include "visit_merge.h"
 #include "shortcuts.h"
@@ -114,7 +115,12 @@ private:
     std::vector<BookmarkItem> m_bookmarks;
     std::vector<ReadingItem> m_readingList;
     std::vector<HistoryItem> m_history;
-    std::unordered_set<std::wstring> m_visited;
+    std::unordered_map<std::wstring,long long> m_visited;
+    std::wstring m_resultQuery;
+    std::vector<HistoryItem> m_results;
+    bool indexVisit(const std::wstring& url,long long stamp);
+    bool completeAddress(HWND edit) const;
+    std::vector<HistoryItem>& historyRows();
     unsigned favoriteMarks() const;
     void updateStartPages();
     drive::Config m_drive = drive::Config::load();
