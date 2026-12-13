@@ -1,6 +1,7 @@
 """Receive opt-in iOS Safari companion events. No ZIP, open-tab or profile scanning."""
 from contextlib import closing
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -11,19 +12,30 @@ from urllib.parse import urlsplit
 
 AUTOMATIC_ONLY = True
 LIMIT = 32 * 1024 * 1024
+INPUT_LIMIT = 4 * LIMIT
+BLOCK = 1024 * 1024
 NAME = re.compile(r's2-ios-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.tsv', re.ASCII | re.I)
 
 
-def receive_rows(data, writer, upper):
-    start = 0
-    while (end := data.find(b'\n', start)) != -1:
-        row = data[start:end].removesuffix(b'\r')
-        start = end + 1
+def receive_rows(file, writer, upper, due):
+    # Never allocate a whole malformed line or publish an unfinished tail.
+    remaining = INPUT_LIMIT
+    while remaining:
+        row = file.readline(min(8220, remaining))
+        if not row:
+            break
+        remaining -= len(row)
+        if not row.endswith(b'\n'):
+            while remaining and row and not row.endswith(b'\n'):
+                row = file.readline(min(BLOCK, remaining))
+                remaining -= len(row)
+            continue
+        row = row[:-1].removesuffix(b'\r')
         stamp, sep, raw = row.partition(b'\t')
         if not sep or not stamp.isdigit() or len(stamp) > 18 or len(raw) > 8192:
             continue
         t = int(stamp)
-        if not 0 < t <= upper or not raw.startswith((b'http://', b'https://')):
+        if t <= 0 or not raw.startswith((b'http://', b'https://')):
             continue
         if re.search(rb'[\x00-\x20\x7f\\]', raw):
             continue
@@ -34,7 +46,51 @@ def receive_rows(data, writer, upper):
                 continue
         except ValueError:
             continue
+        if t > upper:
+            due[0] = min(due[0], t)
+            continue
         yield writer, t, url
+
+
+def ingest(db, path, upper):
+    writer = NAME.fullmatch(path.name)[1].lower()
+    with path.open('rb') as source:
+        before = os.fstat(source.fileno())
+        size = before.st_size
+        if size > INPUT_LIMIT:
+            raise ValueError()
+        digest = hashlib.sha256()
+        first = source.read(BLOCK)
+        digest.update(first)
+        total = len(first)
+        while total < size:
+            block = source.read(min(BLOCK, size - total))
+            if not block:
+                raise ValueError()
+            total += len(block)
+            digest.update(block)
+        if total != size or source.read(1):
+            raise ValueError()
+        fingerprint = digest.digest()
+        previous = db.execute('SELECT digest FROM seen WHERE writer=?', (writer,)).fetchone()
+        # Legacy 32-byte hashes must be reprocessed once. They may hide skipped events.
+        if previous and len(previous[0]) == 40 and previous[0][:32] == fingerprint:
+            if upper < int.from_bytes(previous[0][32:], 'big'):
+                return
+        due = [2**63 - 1]
+        if size <= BLOCK:
+            stream = io.BytesIO(first)
+        else:
+            source.seek(0)
+            stream = source
+        with db:
+            db.executemany('INSERT OR IGNORE INTO events VALUES(?,?,?)',
+                           receive_rows(stream, writer, upper, due))
+            after = os.fstat(source.fileno())
+            if after.st_size != size or after.st_mtime_ns != before.st_mtime_ns:
+                raise ValueError()
+            db.execute('INSERT OR REPLACE INTO seen VALUES(?,?)',
+                       (writer, fingerprint + due[0].to_bytes(8, 'big')))
 
 
 def publish(base, db):
@@ -88,19 +144,9 @@ def read(warn):
         upper = time.time_ns() // 1000 + 86400000000
         for path in paths:
             try:
-                if path.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
+                if path.is_symlink() or not path.is_file():
                     raise ValueError()
-                with path.open('rb') as file:
-                    data = file.read(LIMIT + 1)
-                if len(data) > LIMIT:
-                    raise ValueError()
-                writer = NAME.fullmatch(path.name)[1].lower()
-                digest = hashlib.sha256(data).digest()
-                if db.execute('SELECT digest FROM seen WHERE writer=?', (writer,)).fetchone() == (digest,):
-                    continue
-                with db:
-                    db.executemany('INSERT OR IGNORE INTO events VALUES(?,?,?)',receive_rows(data, writer, upper))
-                    db.execute('INSERT OR REPLACE INTO seen VALUES(?,?)', (writer, digest))
+                ingest(db, path, upper)
             except (OSError, ValueError):
                 warn('Skipped an unavailable or oversized Safari device file. Will retry.')
         try:
