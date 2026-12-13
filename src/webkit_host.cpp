@@ -3,10 +3,13 @@
 #include "downloads.h"
 #include <WebKit/WKView.h>
 #include <WebKit/WKPage.h>
+#include <WebKit/WKPageStateClient.h>
 #include <WebKit/WKPagePrivate.h>
 #include <WebKit/WKContext.h>
 #include <WebKit/WKContextHistoryClient.h>
 #include "drive.h"
+#include <WebKit/WKFrameInfoRef.h>
+#include "media_tab.h"
 #include <WebKit/WKWebsiteDataStoreRef.h>
 #include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #include <WebKit/WKPageUIClient.h>
@@ -145,6 +148,7 @@ WebView::~WebView() {
 }
 
 bool WebView::create(HWND parent, const RECT& bounds,WKPageConfigurationRef supplied) {
+    frame=bounds;
     m_parent = parent;
     WebKitHost& host = WebKitHost::instance();
     if (!host.initialize()) return false;
@@ -182,6 +186,7 @@ bool WebView::create(HWND parent, const RECT& bounds,WKPageConfigurationRef supp
     ui.runOpenPanel=[](WKPageRef,WKFrameRef,WKOpenPanelParametersRef params,
                        WKOpenPanelResultListenerRef listener,const void* info){
         const auto* view=static_cast<const WebView*>(info);
+        if(view->media){WKOpenPanelResultListenerCancel(listener);return;}
         HWND owner=GetAncestor(view->window(),GA_ROOT);
         IFileOpenDialog* dialog=nullptr;
         if (drive::env(L"SAFARI2_SILENT_TEST")==L"1" || !owner || !IsWindowVisible(view->window()) || WKOpenPanelParametersGetAllowsDirectories(params) ||
@@ -233,12 +238,43 @@ bool WebView::create(HWND parent, const RECT& bounds,WKPageConfigurationRef supp
     return true;
 }
 
+bool WebView::openMedia(const std::wstring& target){
+    if(!videoSite(target))return false;
+    mediaForward.clear();
+    if(media && media->web){
+        media->address=target;
+        media->web->Navigate(target.c_str());
+        return true;
+    }
+    if(media)leaveMedia();
+    auto tab=std::make_shared<MediaTab>(this);
+    tab->zoom=pageZoom();
+    if(!tab->start(m_parent,frame,target,shown))return false;
+    media=tab;
+    WKPageSetMuted(m_page,kWKMediaAudioMuted);
+    WKViewSetIsInWindow(m_view,false);
+    ShowWindow(WKViewGetWindow(m_view),SW_HIDE);
+    if(onUrlChanged)onUrlChanged(target);
+    if(onTitleChanged)onTitleChanged(L"YouTube");
+    tab->loading(true);
+    return true;
+}
+void WebView::leaveMedia(){
+    if(!media)return;
+    media->close();media.reset();
+    if(drive::env(L"SAFARI2_SILENT_TEST")!=L"1")WKPageSetMuted(m_page,0);
+    setVisible(shown);
+    if(shown)setBounds(frame);
+    if(onLoadingChanged)onLoadingChanged(false);
+}
 void WebView::destroy() {
+    if(media){media->view=nullptr;media->close();media.reset();}
     if (m_view) {
         HWND w = WKViewGetWindow(m_view);
         if (w) ShowWindow(w, SW_HIDE);
         WKViewSetIsInWindow(m_view, false);
         if (m_page && !WKPageIsClosed(m_page)) {
+            WKPageSetPageStateClient(m_page,nullptr);
             WKPageSetPageNavigationClient(m_page,nullptr);
             WKPageSetPageUIClient(m_page,nullptr);
         }
@@ -252,10 +288,12 @@ void WebView::destroy() {
 }
 
 HWND WebView::window() const {
+    if(media)return media->host;
     return m_view ? WKViewGetWindow(m_view) : nullptr;
 }
 
 void WebView::setBounds(const RECT& bounds) {
+    frame=bounds;if(media){media->resize(bounds);return;}
     HWND w = window();
     if (w) {
         SetWindowPos(w, HWND_TOP,
@@ -270,6 +308,7 @@ void WebView::setBounds(const RECT& bounds) {
 }
 
 void WebView::setVisible(bool visible) {
+    shown=visible;if(media){media->show(visible);return;}
     if (m_view) {
         WKViewSetIsInWindow(m_view, visible);
         if (visible) {
@@ -291,6 +330,7 @@ void WebView::setVisible(bool visible) {
 }
 
 void WebView::setFocus() {
+    if(media){if(media->controller)media->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);return;}
     HWND w = window();
     if (w) {
         SetFocus(w);
@@ -301,10 +341,13 @@ void WebView::setFocus() {
 }
 
 void WebView::loadUrl(const std::wstring& targetUrl) {
+    mediaForward.clear();
     m_failedUrl.clear();
     if (!m_page) return;
 
 
+    if(openMedia(targetUrl))return;
+    leaveMedia();
     std::string utf8 = toUtf8(targetUrl);
     WKURLRef urlRef = WKURLCreateWithUTF8CString(utf8.c_str());
     WKPageLoadURL(m_page, urlRef);
@@ -312,6 +355,8 @@ void WebView::loadUrl(const std::wstring& targetUrl) {
 }
 
 void WebView::loadHtml(const std::string& html, const std::string& baseUrl) {
+    mediaForward.clear();
+    leaveMedia();
     if (!m_page) return;
     WKStringRef htmlRef = WKStringCreateWithUTF8CString(html.c_str());
     WKURLRef baseRef = WKURLCreateWithUTF8CString(baseUrl.c_str());
@@ -321,41 +366,74 @@ void WebView::loadHtml(const std::string& html, const std::string& baseUrl) {
 }
 
 void WebView::goBack() {
+    if(media){
+        if(!canGoBack())return;
+        BOOL back=FALSE;
+        if(media->web)media->web->get_CanGoBack(&back);
+        if(back)media->web->GoBack();
+        else{
+            auto forward=media->address;
+            leaveMedia();
+            if(onUrlChanged)onUrlChanged(url());
+            if(onTitleChanged)onTitleChanged(title());
+            mediaForward=forward;
+            if(onNavStateChanged)onNavStateChanged();
+        }
+        return;
+    }
     if (m_page && canGoBack()) WKPageGoBack(m_page);
 }
 
 void WebView::goForward() {
+    if(media){if(media->web)media->web->GoForward();return;}
+    if(!mediaForward.empty()){auto next=mediaForward;loadUrl(next);return;}
     if (m_page && canGoForward()) WKPageGoForward(m_page);
 }
 
 void WebView::reload() {
+    if(media){if(media->web)media->web->Reload();else{auto retry=media->address;leaveMedia();loadUrl(retry);}return;}
     if(!m_failedUrl.empty()){auto retry=m_failedUrl;m_failedUrl.clear();loadUrl(retry);return;}
     if (m_page) WKPageReload(m_page);
 }
 
 void WebView::stop() {
+    if(media){if(media->web)media->web->Stop();return;}
     if (m_page) WKPageStopLoading(m_page);
 }
 
 bool WebView::canGoBack() const {
+    if(media){
+        BOOL back=FALSE;
+        if(media->web)media->web->get_CanGoBack(&back);
+        if(back)return true;
+        auto previous=WKPageCopyActiveURL(m_page);
+        if(!previous)return false;
+        WKRelease(previous);
+        return true;
+    }
     return m_page ? WKPageCanGoBack(m_page) : false;
 }
 
 bool WebView::canGoForward() const {
+    if(media){BOOL f=FALSE;if(media->web)media->web->get_CanGoForward(&f);return f;}
+    if(!mediaForward.empty())return true;
     return m_page ? WKPageCanGoForward(m_page) : false;
 }
 
 double WebView::estimatedProgress() const {
+    if(media)return media->busy?0.45:1.0;
     return m_page ? WKPageGetEstimatedProgress(m_page) : 0.0;
 }
 
 void WebView::setPageZoom(double factor) {
+    if(media){media->zoom=factor;if(media->controller)media->controller->put_ZoomFactor(factor);}
     if (m_page) {
         WKPageSetPageZoomFactor(m_page, factor);
     }
 }
 
 double WebView::pageZoom() const {
+    if(media)return media->zoom;
     return m_page ? WKPageGetPageZoomFactor(m_page) : 1.0;
 }
 
@@ -369,6 +447,7 @@ std::wstring WebView::title() const {
 }
 
 std::wstring WebView::url() const {
+    if(media)return media->address;
     if (!m_page) return {};
     WKURLRef urlRef = WKPageCopyActiveURL(m_page);
     if (!urlRef) {
@@ -383,6 +462,7 @@ std::wstring WebView::url() const {
 }
 
 void WebView::find(const std::wstring& text,bool backwards) {
+    if(media)return;
     if (!m_page) return;
     if (text.empty()) { WKPageHideFindUI(m_page); return; }
     auto needle=WKStringCreateWithUTF8CString(toUtf8(text).c_str());
@@ -449,12 +529,33 @@ void WebView::cancelDownload(uint64_t id) {
 
 void WebView::setupNavigationClient() {
     if (!m_page) return;
+    WKPageStateClientV0 state{};
+    state.base.clientInfo=this;
+    state.didChangeTitle=[](const void* info) {
+        auto* view=static_cast<const WebView*>(info);
+        if(view->media)return;
+        if (view->onTitleChanged) view->onTitleChanged(view->title());
+    };
+    WKPageSetPageStateClient(m_page,&state.base);
+
     WKPageNavigationClientV3 client{};
     client.base.version = 3;
     client.base.clientInfo = this;
     client.didStartProvisionalNavigation = didStartProvisionalNavigation;
     client.didCommitNavigation = didCommitNavigation;
     client.didFinishNavigation = didFinishNavigation;
+    client.didSameDocumentNavigation=[](WKPageRef, WKNavigationRef, WKSameDocumentNavigationType type, WKTypeRef, const void* info) {
+        auto* view=static_cast<const WebView*>(info);
+        if(view->media)return;
+        const auto current=view->url();
+        if (!isWebUrl(current)) return;
+        if (view->onUrlChanged) view->onUrlChanged(current);
+        if (view->onNavStateChanged) view->onNavStateChanged();
+        // A new history entry represents a visit. Replacing state or scrolling
+        // to an anchor should not repeatedly append to a device feed.
+        if (type==kWKSameDocumentNavigationSessionStatePush && view->onVisitFinished)
+            view->onVisitFinished(current);
+    };
     client.didFailNavigation = didFailNavigation;
     client.didFailProvisionalNavigation = didFailNavigation;
     client.decidePolicyForNavigationAction=[](WKPageRef,WKNavigationActionRef action,WKFramePolicyListenerRef listener,WKTypeRef,const void* info){
@@ -466,6 +567,12 @@ void WebView::setupNavigationClient() {
         if(str) WKRelease(str);
         if(url) WKRelease(url);
         if(req) WKRelease(req);
+        if(videoSite(target) && !self->media){
+            auto frame=WKNavigationActionCopyTargetFrameInfo(action);
+            bool main=frame && WKFrameInfoGetIsMainFrame(frame);
+            if(frame)WKRelease(frame);
+            if(main && self->openMedia(target)){WKFramePolicyListenerIgnore(listener);return;}
+        }
         if(target.starts_with(L"chronos:") || target.starts_with(L"safari:")){
             auto command=target.substr(target.find(L':')+1);
             if(command!=L"error" && command!=L"start" && command!=L"downloads" && !command.starts_with(L"settings")){
@@ -496,6 +603,8 @@ void WebView::setupNavigationClient() {
 
 void WebView::didStartProvisionalNavigation(WKPageRef page, WKNavigationRef, WKTypeRef, const void* clientInfo) {
     auto* self = static_cast<WebView*>(const_cast<void*>(clientInfo));
+    if(self->media)return;
+    self->mediaForward.clear();
     self->m_isLoading = true;
     if (self->onLoadingChanged) self->onLoadingChanged(true);
 
@@ -504,6 +613,7 @@ void WebView::didStartProvisionalNavigation(WKPageRef page, WKNavigationRef, WKT
 
 void WebView::didCommitNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const void* clientInfo) {
     auto* self = static_cast<WebView*>(const_cast<void*>(clientInfo));
+    if(self->media)return;
     if (self->onUrlChanged) self->onUrlChanged(self->url());
     if (self->onTitleChanged) self->onTitleChanged(self->title());
     if (self->onNavStateChanged) self->onNavStateChanged();
@@ -511,6 +621,7 @@ void WebView::didCommitNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const v
 
 void WebView::didFinishNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const void* clientInfo) {
     auto* self = static_cast<WebView*>(const_cast<void*>(clientInfo));
+    if(self->media)return;
     self->m_isLoading = false;
     if (self->onLoadingChanged) self->onLoadingChanged(false);
     if (self->onTitleChanged) self->onTitleChanged(self->title());
@@ -523,6 +634,7 @@ void WebView::didFinishNavigation(WKPageRef, WKNavigationRef, WKTypeRef, const v
 
 void WebView::didFailNavigation(WKPageRef, WKNavigationRef, WKErrorRef error, WKTypeRef, const void* clientInfo) {
     auto* self = static_cast<WebView*>(const_cast<void*>(clientInfo));
+    if(self->media)return;
     self->m_isLoading = false;
     if (self->onLoadingChanged) self->onLoadingChanged(false);
     if (self->onNavStateChanged) self->onNavStateChanged();

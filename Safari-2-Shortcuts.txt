@@ -1,0 +1,93 @@
+SAFARI 2.0  |  APPLE SHORTCUTS SETUP
+Windows x64 and iPhone or iPad
+
+This route uses Apple's built-in Shortcuts app. No Mac, custom iPhone app
+or paid membership. These are setup instructions. The Windows side passed
+synthetic tests. The iPhone actions and real delivery still need testing.
+
+Windows to iPhone    Ctrl+Shift+D saves go to Safari Reading List.
+iPhone to Windows    Reading List or selected tabs appear on Start Page.
+This does not sync Safari History, visited colors, cookies or passwords.
+
+SET UP ONCE
+
+1. Create a private folder in iCloud Drive called SafariTwoBridge. Inside
+   it create three folders called Outbox, Done and Snapshots. In Windows
+   File Explorer keep them downloaded. Full URLs can contain search terms
+   and private links. Anyone able to write to Outbox could send links.
+2. In the Windows browser's page menu at the left of the address field,
+   choose Send Reading List to Shortcuts and select Outbox. If another
+   Reading List connection is active, finish any pending transfers before
+   switching. Stopping sharing discards unsent saves.
+3. Choose Show Links from Shortcuts and select Snapshots. Leave history
+   exchange off. The Start Page should update within 5-10 seconds after a
+   snapshot becomes available locally.
+
+WINDOWS TO NATIVE SAFARI READING LIST
+
+Start with https://example.org/ in the Windows browser. Press Ctrl+Shift+D.
+In Files on iPhone, wait for a Safari2-shortcut-...txt file in Outbox.
+Verify it contains only that URL.
+
+On ONE receiving iPhone, create a shortcut named Receive Windows Saves.
+Action names may vary by iOS version.
+
+1. Get Contents of Folder. Select Outbox. Keep recursion off.
+2. Filter Files. Match ALL. Name begins with Safari2-shortcut- and File
+   Extension is txt. Start with a limit of one file during testing.
+3. Repeat with Each filtered file.
+   a. Get Text from Input. Use Repeat Item, the file.
+   b. Match Text using the following regular expression
+      \Ahttps?://[^\s]+[\r\n]*\z
+   c. If Matches has any value, Get URLs from Input using Matches.
+      Use Add to Reading List with that URL. Then Move File using the
+      ORIGINAL Repeat Item into Done. Keep overwrite off. End If.
+4. End Repeat. Run manually once. Check Safari Reading List for example.org
+   and verify the file moved into Done. A run with an empty Outbox should
+   add nothing. A failed move could repeat the save. Enable automation only
+   after both actions work. Then increase the file limit.
+5. In Shortcuts > Automation > + > App, select Safari, Is Opened, Run
+   Immediately, then choose Receive Windows Saves. A file arriving later
+   waits for the next trigger. Keep this automation on one phone only.
+   iCloud for Safari can propagate Reading List to other Apple devices.
+
+IPHONE OR IPAD TO WINDOWS
+
+1. Create a shortcut named Publish Reading List. Add Find Reading List
+   Items. During testing filter to example.org and limit to one item.
+   If a suitable filter isn't available use a Text action containing
+   https://example.org/ for the test instead.
+2. Choose the URL property of each result. Use Repeat with Each if
+   necessary. Combine Text with New Lines. Verify with Quick Look that
+   there is one full http or https URL per line and nothing else before
+   connecting the Save File action.
+3. Save File to Snapshots. Turn Ask Where to Save off, set Subpath to
+   Reading-iPhone.txt and enable Overwrite If File Exists. When there are
+   no matches use an If action and save a Text value of a single dash
+   instead, so Windows clears the previous snapshot.
+4. Open Start Page on Windows. Look under From Apple Shortcuts. Each
+   snapshot replaces the previous list. Limit exports to links you want
+   to share, up to 50 per device file. Run manually first.
+5. Optionally use Shortcuts > Automation > App > Safari > Is Closed >
+   Run Immediately to run Publish Reading List when you leave Safari.
+6. Other supported names are Reading-iPad.txt, Reading-iPhone-2.txt and
+   Reading-iPad-2.txt. Use different names per device. One publisher
+   suffices if your Apple devices already sync the same Reading List.
+
+OPTIONAL TAB SNAPSHOT
+
+Use Find Tabs instead of Find Reading List Items and save as iPhone.txt,
+iPhone-2.txt, iPad.txt or iPad-2.txt. Some iOS versions use the current
+group. Run manually and review the selected regular tabs with Quick Look.
+Do not automate if you cannot restrict results to a non-private group.
+Windows cannot tell whether a URL in a text file came from a private tab.
+
+STOPPING
+
+Disable both automations, then choose Stop Showing Links from Shortcuts
+and Stop Reading List Sharing on Windows. Previously saved files and
+Safari items remain. Clean up snapshots and processed files when done.
+
+Apple reference
+https://support.apple.com/en-us/101583
+https://support.apple.com/guide/shortcuts/setting-triggers-apde31e9638b/ios

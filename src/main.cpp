@@ -202,6 +202,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (g_browser && safari::appearance==L"System") g_browser->refreshAppearance();
         break;
     case WM_TIMER:
+        if (wParam == 2005) {
+            if (g_browser) g_browser->pollPhone();
+            return 0;
+        }
+        if (wParam == 2004) {
+            if (g_browser) g_browser->pollReading();
+            return 0;
+        }
         if (wParam == 2003) {
             if (g_browser) g_browser->pollDrive();
             return 0;

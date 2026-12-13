@@ -37,6 +37,9 @@ template<class F> void read(F visit) {
         std::ifstream in(path,std::ios::binary);
         std::string line;
         for (int i=0;i<100000 && std::getline(in,line);++i) {
+            // A writer may still be appending the last record.
+            if (in.eof()) break;
+            if (!line.empty() && line.back()=='\r') line.pop_back();
             auto pos = line.find('\t');
             if (pos==line.npos) continue;
             long long t=0;

@@ -75,11 +75,18 @@ public:
     std::function<void(const std::wstring&)> onUrlChanged;
     std::function<void(const std::wstring&)> onVisitFinished;
     std::function<void(double)> onProgressChanged;
+    std::function<void(bool)> onMediaFullscreen;
     std::function<void(bool loading)> onLoadingChanged;
     std::function<void()> onNavStateChanged;
     std::function<WKPageRef(WKPageConfigurationRef)> onNewPage;
 
 private:
+    std::shared_ptr<struct MediaTab> media;
+    std::wstring mediaForward;
+    RECT frame{};
+    bool shown=false;
+    bool openMedia(const std::wstring&);
+    void leaveMedia();
     WKViewRef m_view = nullptr;
     WKPageRef m_page = nullptr;
     HWND m_parent = nullptr;

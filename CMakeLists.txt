@@ -26,6 +26,11 @@ if (NOT EXISTS "${WEBKIT_SDK_DIR}/include/WebKit/WKView.h")
     message(FATAL_ERROR "WebKit/WKView.h not found in include directory: ${WEBKIT_SDK_DIR}/include")
 endif ()
 
+# Keep the third-party header and loader out of source control.
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/restore_webview2.py"
+    COMMAND_ERROR_IS_FATAL ANY)
+
 add_executable(Chronos WIN32
     resources/browser.rc
     src/main.cpp
@@ -52,6 +57,7 @@ target_link_libraries(Chronos PRIVATE
     "${_webkit_lib}"
     user32
     gdi32
+    shlwapi
     gdiplus
     dwmapi
     uxtheme
@@ -82,3 +88,10 @@ if (CHRONOS_COPY_RUNTIME)
         COMMENT "Copying WebKit runtime next to Safari 2.0.exe"
     )
 endif ()
+
+set(_media_sdk "${CMAKE_CURRENT_SOURCE_DIR}/third_party/WebView2")
+add_custom_command(TARGET Chronos POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_media_sdk}/WebView2Loader.dll" "$<TARGET_FILE_DIR:Chronos>/WebView2Loader.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_media_sdk}/LICENSE.txt" "$<TARGET_FILE_DIR:Chronos>/WebView2-LICENSE.txt")

@@ -6,6 +6,12 @@ Requires a recent 64-bit Windows installation and the Microsoft Visual C++ x64
 runtime. Unsigned. Tested on an isolated desktop with WebKit and muted video. For evaluation
 with test data only. Avoid sensitive accounts and do not bypass Windows warnings.
 
+YouTube tabs use Microsoft Edge WebView2 inside the Safari 2.0 window.
+Keep WebView2Loader.dll and WebView2-LICENSE.txt alongside this executable.
+The WebView2 Runtime must be available. YouTube cookies and sign-ins are
+separate from WebKit and Edge under %LOCALAPPDATA%\SafariTwo\MediaProfile.
+Camera, microphone and other permission prompts are denied in this view.
+
 Ctrl+L       Address or search          Ctrl+T          New tab
 Ctrl+W       Close tab                  Ctrl+Shift+T    Reopen closed tab
 Ctrl+D       Bookmark                   Ctrl+Shift+D    Add to Reading List
@@ -20,11 +26,30 @@ For a shortcut, choose app.ico or app-dark.ico. Pinned icons can stay static.
 The browser stores local preferences and website data under %LOCALAPPDATA%\SafariTwo.
 Clearing session history leaves website data and exchange files in place.
 
+For the no-Mac route, see Safari-2-Shortcuts.txt next to this file.
+Use Send Reading List to Shortcuts and Show Links from Shortcuts.
+These commands are separate from the signed iOS companion below.
+
+Safari Reading List transfer is optional and separate from history sharing.
+Enable "Add new Windows saves to Safari" on ONE signed iOS companion first.
+Choose "Share Reading List with Safari" in the Windows page menu and select
+the same private Visits folder. Ctrl+Shift+D saves the current web URL.
+The iPhone companion uses Apple's Reading List API when refreshed. Background
+refresh is scheduled by iOS. iPhone delivery is still unverified. Shared URLs
+are readable, including queries. Only use a private folder. Turning off sharing
+does not remove saved items in Safari. This does not change Safari History.
+
 History exchange is off by default. In the toolbar menu choose "Choose iCloud
 Drive Visits Folder" and select a dedicated, unshared, locally available folder.
 Choose No to receive only. Yes records full web URLs in readable files including
 search terms and private links. There is no private window exclusion on Windows.
-Turn Off History Exchange stops folder polling. Existing files remain.
+When sending is enabled through this menu, up to 512 unsent visits are saved
+locally in readable text on normal exit and retried on launch. Changing the
+folder or turning off exchange discards pending retries. Existing shared
+files remain. Use one running writer per Windows profile.
+On iOS, enable Show shared visits in Safari in the signed companion to see
+links without importing them. Send Safari visits is a separate opt-in.
+The Export Recent History command is optional for manual import only.
 The iOS companion requires separate signing and installation on each device.
 Visited markers work in Favorites. Website link colors remain unverified.
 Signing into iCloud alone cannot provide native Safari sync. Test with dummy

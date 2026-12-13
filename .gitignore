@@ -4,6 +4,7 @@ obj/
 dist/
 sdk/
 sdk-dl/
+/third_party/WebView2/
 *.zip
 *.log
 .DS_Store

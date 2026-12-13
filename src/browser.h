@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <future>
 #include "visit_merge.h"
+#include "shortcuts.h"
 #include <memory>
 #include "webkit_host.h"
 #include "downloads.h"
@@ -77,6 +78,8 @@ public:
     bool onSetCursor();
     void onProgressTimer();
     void pollDrive();
+    void pollReading();
+    void pollPhone();
     void refreshAppearance();
     void searchChanged(HWND input);
     bool matches(const std::wstring& title,const std::wstring& url) const {
@@ -112,11 +115,23 @@ private:
     std::vector<ReadingItem> m_readingList;
     std::vector<HistoryItem> m_history;
     std::unordered_set<std::wstring> m_visited;
+    unsigned favoriteMarks() const;
     void updateStartPages();
     drive::Config m_drive = drive::Config::load();
     std::shared_ptr<drive::Reader> m_reader = std::make_shared<drive::Reader>();
     std::future<drive::Batch> m_poll;
     drive::Rows m_pending;
+    drive::Config m_readingShare;
+    drive::Rows m_readingPending;
+    std::future<bool> m_readingJob;
+    size_t m_readingInFlight=0;
+    void configureReading(bool shortcut=false);
+    drive::Config m_phone;
+    shortcuts::Snapshot m_snapshot;
+    std::future<shortcuts::Snapshot> m_phoneJob;
+    void configurePhone();
+    void finishReading();
+    bool m_restoring=false;
     long long m_cleared = 0;
     bool m_unavailable = false;
     void mergeDrive(drive::Batch batch);

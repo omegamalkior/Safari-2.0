@@ -49,6 +49,13 @@ int main(int argc,char** argv) try {
     expect(reader.poll(cfg).visits.empty(),"older snapshot cannot replace newer visit");
     auto disabled=reader.poll({dir,L""},{{301,"https://test.example/"}});
     expect(disabled.unavailable && disabled.unsent.size()==1 && !fs::exists(dir/"s2-win-.tsv"),"missing opt-in retains queue without writing");
+    auto interrupted=d/"interrupted";
+    fs::create_directory(interrupted);
+    auto own=interrupted/"s2-win-desktop.tsv";
+    replace(own,"9\thttps://prior.example/\n10\thttps://unfinished.example");
+    auto recovered=Reader{}.poll({interrupted,L"desktop"},{{11,"https://new.example/"}});
+    expect(recovered.visits==Rows{{11,"https://new.example/"},{9,"https://prior.example/"}} &&
+        recovered.unsent.empty(),"torn last row cannot swallow the next visit or create a false URL");
     fs::path crowded=d/"crowded";
     fs::create_directory(crowded);
     for(int i=0;i<65;++i) replace(crowded/("s2-ios-"+std::to_string(i)+".tsv"),"");

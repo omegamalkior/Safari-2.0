@@ -1,5 +1,7 @@
 #include "browser.h"
 #include "library.h"
+#include "retry.h"
+#include "apple_history.h"
 #include <shobjidl.h>
 #include "history_exchange.h"
 #include <WebKit/WKContext.h>
@@ -34,6 +36,9 @@ Browser::~Browser() {
         DestroyWindow(m_editSidebarSearch);
     }
     KillTimer(m_hwnd,2003);
+    KillTimer(m_hwnd,2005);
+    KillTimer(m_hwnd,2004);
+    finishReading();
     if (m_poll.valid()) {
         try {
             auto batch=m_poll.get();
@@ -41,8 +46,9 @@ Browser::~Browser() {
         } catch (...) {}
     }
     if (!m_pending.empty()) {
-        try { m_reader->poll(m_drive,std::move(m_pending)); } catch (...) {}
+        try { m_pending=m_reader->poll(m_drive,m_pending).unsent; } catch (...) {}
     }
+    drive::storeRetries(m_drive,m_pending);
     if (m_hwndDownloadsPopup && IsWindow(m_hwndDownloadsPopup)) {
         DestroyWindow(m_hwndDownloadsPopup);
         m_hwndDownloadsPopup = nullptr;
@@ -60,7 +66,110 @@ std::string Browser::startPage() const {
     prefs::Library::List favorites;
     for(auto& b:m_bookmarks) favorites.emplace_back(b.title,b.url);
     return getStartPageHtml(favorites,m_drive.root.empty()?"History exchange is off":
-        m_unavailable?"History exchange needs attention":m_drive.writer.empty()?"History exchange: receive only":"History exchange: sending and receiving",m_visited);
+        m_unavailable?"History exchange needs attention":m_drive.writer.empty()?"History exchange: receive only":"History exchange: sending and receiving",m_visited,m_phone.root.empty()?nullptr:&m_snapshot);
+}
+
+static std::filesystem::path choosePrivateFolder(HWND m_hwnd,const wchar_t* title) {
+    std::filesystem::path folder;
+    IFileOpenDialog* picker=nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&picker)))) return {};
+    picker->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT);
+    picker->SetTitle(title);
+    IShellItem* result=nullptr;
+    if (SUCCEEDED(picker->Show(m_hwnd)) && SUCCEEDED(picker->GetResult(&result))) {
+        PWSTR value=nullptr;
+        if(SUCCEEDED(result->GetDisplayName(SIGDN_FILESYSPATH,&value))){
+            folder=value;
+            CoTaskMemFree(value);
+        }
+        result->Release();
+    }
+    picker->Release();
+    return folder;
+}
+
+void Browser::pollPhone() {
+    if (m_phone.root.empty())return;
+    try {
+        if(m_phoneJob.valid()){
+            if (m_phoneJob.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+            auto next=m_phoneJob.get();
+            if(next!=m_snapshot){m_snapshot=std::move(next);updateStartPages();}
+        }
+        m_phoneJob=std::async(std::launch::async,[dir=m_phone.root]{return shortcuts::read(dir);});
+    } catch (...) {m_snapshot.issue=true;}
+}
+
+void Browser::configurePhone() {
+    if(!drive::env(L"SAFARI2_SILENT_TEST").empty())return;
+    drive::Config next;
+    if(m_phone.root.empty()){
+        next.root=choosePrivateFolder(m_hwnd,L"Select the private folder containing your Shortcuts link files");
+        if(next.root.empty())return;
+    }
+    if (!next.save(shortcuts::settings())) {
+        MessageBoxW(m_hwnd,L"Could not save the folder preference.",L"Links from Shortcuts",MB_OK);
+        return;
+    }
+    KillTimer(m_hwnd,2005);
+    if(m_phoneJob.valid()){try{(void)m_phoneJob.get();}catch(...){}}
+    m_phone=std::move(next);
+    m_snapshot={};
+    if(!m_phone.root.empty()){SetTimer(m_hwnd,2005,5000,nullptr);pollPhone();}
+    updateStartPages();
+}
+
+void Browser::configureReading(bool shortcut) {
+    if (!drive::env(L"SAFARI2_DRIVE_DIR").empty() || !drive::env(L"SAFARI2_SILENT_TEST").empty()) return;
+    drive::Config next;
+    if (m_readingShare.writer.empty()) {
+        if (MessageBoxW(m_hwnd,shortcut?
+            L"Save each future Ctrl+Shift+D URL as a readable text file for Apple Shortcuts? Choose a private, empty Outbox folder. Ordinary visits are excluded.":
+            L"Share future Reading List saves with the iPhone companion?\n\n"
+            L"Ctrl+Shift+D will write the full URL to a readable file. Ordinary visits are excluded. "
+            L"Choose the companion's private Visits folder and enable Reading List on one Apple device.",
+            L"Safari Reading List",MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+        next.root=choosePrivateFolder(m_hwnd,shortcut?L"Select your private Shortcuts Outbox":L"Choose the companion's private Visits folder");
+        if (next.root.empty()) return;
+        GUID id{}; wchar_t value[40]{};
+        if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id,value,40)) return;
+        next.writer=(shortcut?L"shortcut-":L"")+std::wstring(value+1,36);
+    } else if (MessageBoxW(m_hwnd,L"Stop sharing and discard unsent saves? Existing shared files and Safari items remain.",
+                             L"Safari Reading List",MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+    if (!next.save(drive::Config::readingSettings())) {
+        MessageBoxW(m_hwnd,L"Could not save Reading List preferences.",L"Safari Reading List",MB_OK);
+        return;
+    }
+    KillTimer(m_hwnd,2004);
+    finishReading();
+    drive::forgetRetries(m_readingShare);
+    m_readingPending.clear();
+    m_readingShare=std::move(next);
+}
+
+void Browser::finishReading() {
+    if (!m_readingJob.valid()) return;
+    try {
+        if (m_readingJob.get()) {
+            m_readingPending.erase(m_readingPending.begin(),m_readingPending.begin()+m_readingInFlight);
+            drive::storeRetries(m_readingShare,m_readingPending,true);
+        }
+    } catch (...) { /* Keep the original queue for the next attempt. */ }
+    m_readingInFlight=0;
+}
+
+void Browser::pollReading() {
+    if (m_readingJob.valid() && m_readingJob.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+    finishReading();
+    if (m_readingPending.empty()) {KillTimer(m_hwnd,2004);return;}
+    SetTimer(m_hwnd,2004,5000,nullptr);
+    m_readingInFlight=m_readingPending.size();
+    try {
+        m_readingJob=std::async(std::launch::async,[cfg=m_readingShare,rows=m_readingPending]() mutable {
+            if(cfg.writer.starts_with(L"shortcut-"))return shortcuts::publish(cfg,rows);
+            return !drive::Reader{}.poll(cfg,std::move(rows),true).unavailable;
+        });
+    } catch (...) {m_readingInFlight=0;}
 }
 
 void Browser::configureExchange(bool disable) {
@@ -70,23 +179,10 @@ void Browser::configureExchange(bool disable) {
     }
     drive::Config chosen;
     if (!disable) {
-        IFileOpenDialog* picker=nullptr;
-        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&picker)))) return;
-        picker->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT);
-        picker->SetTitle(L"Choose the private Visits folder in iCloud Drive");
-        IShellItem* result=nullptr;
-        if (SUCCEEDED(picker->Show(m_hwnd)) && SUCCEEDED(picker->GetResult(&result))) {
-            PWSTR value=nullptr;
-            if(SUCCEEDED(result->GetDisplayName(SIGDN_FILESYSPATH,&value))){
-                chosen.root=value;
-                CoTaskMemFree(value);
-            }
-            result->Release();
-        }
-        picker->Release();
+        chosen.root=choosePrivateFolder(m_hwnd,L"Choose the private Visits folder in iCloud Drive");
         if(chosen.root.empty())return;
         int pick=MessageBoxW(m_hwnd,
-            L"Send new Windows visits to this folder?\n\nYes writes full URLs, including searches and private links, to readable files. There is no private browsing exclusion. Use only an unshared folder.\n\nNo receives visits only. Cancel leaves the current setting unchanged.\n\nThis exchanges files, not native Safari history.",
+            L"Send new Windows visits to this folder?\n\nYes writes full URLs, including searches and private links, to readable files. There is no private browsing exclusion. Unsent visits are kept locally after a normal exit and retried on launch. Use only an unshared folder.\n\nNo receives visits only. Cancel leaves the current setting unchanged.\n\nThis exchanges files, not native Safari history.",
             L"History Exchange",MB_YESNOCANCEL|MB_DEFBUTTON2|MB_ICONINFORMATION);
         if(pick!=IDYES && pick!=IDNO)return;
         if(pick==IDYES) {
@@ -98,6 +194,7 @@ void Browser::configureExchange(bool disable) {
             }
         }
     }
+    if (chosen.root==m_drive.root && chosen.writer==m_drive.writer) return;
     if(!chosen.save(drive::Config::settingsFile())) {
         MessageBoxW(m_hwnd,L"Could not save the selected folder.",L"History Exchange",MB_OK);
         return;
@@ -105,7 +202,9 @@ void Browser::configureExchange(bool disable) {
     KillTimer(m_hwnd,2003);
     if(m_poll.valid()) {try{(void)m_poll.get();}catch(...){}}
     m_pending.clear();
+    m_restoring=false;
     m_reader=std::make_shared<drive::Reader>();
+    drive::forgetRetries(m_drive);
     m_drive=std::move(chosen);
     m_unavailable=false;
     if(!m_drive.root.empty()){
@@ -115,9 +214,20 @@ void Browser::configureExchange(bool disable) {
     refreshAppearance();
 }
 
+unsigned Browser::favoriteMarks() const {
+    unsigned marks=0;
+    for(size_t i=0;i<24 && i<m_bookmarks.size();++i)
+        if(m_visited.contains(visitedKey(m_bookmarks[i].url)))marks|=1u<<i;
+    return marks;
+}
+
 void Browser::updateStartPages() {
-    for(auto& tab:m_tabs)
-        if (tab.webView && tab.url==L"chronos:start")tab.webView->loadHtml(startPage(),"chronos:start");
+    std::string html;
+    for(auto& tab:m_tabs) {
+        if (!tab.webView || tab.url!=L"chronos:start")continue;
+        if (html.empty())html=startPage();
+        tab.webView->loadHtml(html,"chronos:start");
+    }
 }
 
 void Browser::saveLibrary() {
@@ -146,6 +256,13 @@ void Browser::saveCurrent(bool reading) {
     if (!exchange::web(toUtf8(tab.url))) return;
     auto name=tab.title.empty()?extractDomain(tab.url):tab.title;
     if (reading) {
+        if (!m_readingShare.writer.empty()) {
+            if (m_readingPending.size()<512) {
+                m_readingPending.emplace_back(drive::now(),toUtf8(tab.url));
+                drive::storeRetries(m_readingShare,m_readingPending,true);
+                pollReading();
+            } else SetWindowTextW(m_hwnd,L"Safari 2.0 | Reading List sharing queue full");
+        }
         std::erase_if(m_readingList,[&](auto& b){return b.url==tab.url;});
         m_readingList.insert(m_readingList.begin(),ReadingItem{name,tab.url,extractDomain(tab.url),tab.url});
     } else {
@@ -180,7 +297,7 @@ void Browser::initData() {
     m_bookmarks.push_back({ L"LinkedIn", L"https://www.linkedin.com", L"linkedin.com", RGB(0, 119, 181), L'L' });
     m_bookmarks.push_back({ L"Netflix", L"https://www.netflix.com", L"netflix.com", RGB(229, 9, 20), L'N' });
 
-    m_readingList.push_back({ L"WebKit — Open Source Web Browser Engine", L"https://webkit.org", L"webkit.org", L"WebKit powers Apple Safari and provides fast, standards-compliant web rendering." });
+    m_readingList.push_back({ L"WebKit \u2014 Open Source Web Browser Engine", L"https://webkit.org", L"webkit.org", L"WebKit powers Apple Safari and provides fast, standards-compliant web rendering." });
     m_readingList.push_back({ L"Apple Human Interface Guidelines", L"https://developer.apple.com/design/human-interface-guidelines", L"developer.apple.com", L"Explore guidelines for creating smooth, fluid, high quality user interfaces." });
 }
 
@@ -263,14 +380,14 @@ bool Browser::initialize(HWND hwnd) {
     // Combine the two feeds for the 200 most recent sidebar entries.
     std::map<std::string,long long> latest;
     exchange::read([&](long long stamp,const std::string& url) {
-        auto& previous=latest[url];
+        auto& previous=latest[webVisitKey(url)];
         if (stamp>previous) previous=stamp;
     });
     std::vector<std::pair<long long,std::string>> ordered;
     for (auto& [url,time] : latest) ordered.emplace_back(time,url);
     std::sort(ordered.rbegin(),ordered.rend());
     for (auto& [time,url] : ordered) {
-        if (m_visited.size()<100000) m_visited.insert(toUtf16(url));
+        if (m_visited.size()<100000) m_visited.insert(visitedKey(toUtf16(url)));
         if (m_history.size()>=200) continue;
         HistoryItem item{};
         item.stamp=time;
@@ -283,6 +400,15 @@ bool Browser::initialize(HWND hwnd) {
         if (FileTimeToLocalFileTime(&utc,&local) && FileTimeToSystemTime(&local,&item.time))
             m_history.push_back(item);
     }
+    if (drive::env(L"SAFARI2_DRIVE_DIR").empty()) {
+        m_phone=drive::Config::readSaved(shortcuts::settings());
+        if(!m_phone.root.empty()){SetTimer(m_hwnd,2005,5000,nullptr);pollPhone();}
+        m_readingShare=drive::Config::readSaved(drive::Config::readingSettings());
+        m_readingPending=drive::restoreRetries(m_readingShare);
+        if (!m_readingPending.empty()) pollReading();
+    }
+    m_pending=drive::restoreRetries(m_drive);
+    m_restoring=!m_pending.empty();
     createTab(initialUrl);
     if (m_tabs.empty()) return false;
     if (!m_drive.root.empty()) {
@@ -320,7 +446,7 @@ void Browser::createTab(const std::wstring& url,WKPageConfigurationRef supplied)
     } else if (url == L"chronos:start" || url == L"safari:start") {
         tab.title = L"Start Page";
     } else {
-        tab.title = L"Loading…";
+        tab.title = L"Loading\u2026";
     }
     tab.webView = std::make_unique<WebView>();
 
@@ -333,12 +459,17 @@ void Browser::createTab(const std::wstring& url,WKPageConfigurationRef supplied)
     size_t newIndex = m_tabs.size();
     auto* viewPtr = tab.webView.get();
 
+    viewPtr->onMediaFullscreen=[this,viewPtr](bool enable){
+        if(findTabIndex(viewPtr)!=static_cast<int>(m_activeTab))return;
+        if(enable!=m_fullScreen)toggleFullScreen();
+        handleResize();
+    };
     viewPtr->onTitleChanged = [this, viewPtr](const std::wstring& newTitle) {
         int idx = findTabIndex(viewPtr);
         if (idx >= 0 && (size_t)idx < m_tabs.size()) {
             m_tabs[idx].title = newTitle.empty() ? extractDomain(m_tabs[idx].url) : newTitle;
             if (m_activeTab == (size_t)idx) {
-                SetWindowTextW(m_hwnd, (m_tabs[idx].title + L" — Safari 2.0").c_str());
+                SetWindowTextW(m_hwnd, (m_tabs[idx].title + L" \u2014 Safari 2.0").c_str());
             }
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
@@ -430,7 +561,7 @@ void Browser::selectTab(size_t index) {
         KillTimer(m_hwnd, 2002);
     }
 
-    SetWindowTextW(m_hwnd, (m_tabs[m_activeTab].title + L" — Safari 2.0").c_str());
+    SetWindowTextW(m_hwnd, (m_tabs[m_activeTab].title + L" \u2014 Safari 2.0").c_str());
     RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
@@ -616,7 +747,12 @@ void Browser::navigate(const std::wstring& input) {
 void Browser::recordHistory(const std::wstring& title, const std::wstring& url) {
     auto utf8=toUtf8(url);
     exchange::record(utf8);
-    if (m_visited.size()<100000 && m_visited.insert(url).second) updateStartPages();
+    auto key=visitedKey(url);
+    if (m_visited.size()<100000 && m_visited.insert(key).second) {
+        for (size_t i=0;i<24 && i<m_bookmarks.size();++i) {
+            if (visitedKey(m_bookmarks[i].url)==key) { updateStartPages(); break; }
+        }
+    }
     if (auto ctx=WebKitHost::instance().context()) {
         if (auto link=WKStringCreateWithUTF8CString(utf8.c_str())) {
             WKContextAddVisitedLink(ctx,link);
@@ -630,11 +766,11 @@ void Browser::recordHistory(const std::wstring& title, const std::wstring& url) 
         else m_unavailable=true;
     }
     item.title = title.empty() ? extractDomain(url) : title;
-    item.url = url;
+    item.url = key;
     item.domain = extractDomain(url);
     GetLocalTime(&item.time);
 
-    std::erase_if(m_history,[&](const HistoryItem& prior){ return prior.url==url; });
+    std::erase_if(m_history,[&](const HistoryItem& prior){ return prior.url==key; });
     m_history.insert(m_history.begin(), item);
     if (m_history.size() > 200) m_history.pop_back();
 }
@@ -667,13 +803,17 @@ void Browser::pollDrive() {
 }
 
 void Browser::mergeDrive(drive::Batch batch) {
+    if (m_restoring && batch.unsent.empty()) {
+        drive::forgetRetries(m_drive);
+        m_restoring=false;
+    }
     const bool before=m_unavailable;
     m_unavailable=batch.unavailable;
     for (auto& row: batch.unsent) if (m_pending.size()<512) m_pending.push_back(std::move(row));
     auto ctx=WebKitHost::instance().context();
-    auto previous=m_visited.size();
+    auto previous=batch.visits.empty()?0u:favoriteMarks();
     const auto shown=mergeVisits(m_history,batch.visits,m_cleared,[this,ctx](const std::string& url) {
-        if (m_visited.size()<100000) m_visited.insert(toUtf16(url));
+        if (m_visited.size()<100000) m_visited.insert(visitedKey(toUtf16(url)));
         if (ctx) {
             if (auto link=WKStringCreateWithUTF8CString(url.c_str())) {
                 WKContextAddVisitedLink(ctx,link);
@@ -683,7 +823,7 @@ void Browser::mergeDrive(drive::Batch batch) {
     });
     if (drive::env(L"SAFARI2_SILENT_TEST")==L"1")
         SetPropW(m_hwnd,L"S2TestHistory",reinterpret_cast<HANDLE>(m_history.size()));
-    if (previous!=m_visited.size() || before!=m_unavailable) updateStartPages();
+    if (before!=m_unavailable || (!batch.visits.empty() && previous!=favoriteMarks())) updateStartPages();
     if (shown || before!=m_unavailable) InvalidateRect(m_hwnd,nullptr,FALSE);
 }
 
@@ -727,7 +867,8 @@ void Browser::handleResize() {
         if (!m_sidebarOpen) ShowWindow(m_editSidebarSearch,SW_HIDE);
         else SetWindowPos(m_editSidebarSearch,HWND_TOP,36,92,m_sidebarWidth-62,20,SWP_NOACTIVATE);
     }
-    int topChromeHeight = m_tabs.size()>1 ? 86 : 50;
+    int topChromeHeight = m_fullScreen ? 0 : (m_tabs.size()>1 ? 86 : 50);
+    if(m_fullScreen)sidebarWidth=0;
 
     RECT webRect{
         sidebarWidth,
@@ -1128,13 +1269,21 @@ void Browser::paintTabBar(Gdiplus::Graphics& g) {
         Gdiplus::RectF textRf(rf.X + 28.0f, rf.Y, rf.Width - 48.0f, rf.Height);
         g.DrawString(m_tabs[i].title.c_str(), -1, &tabFont, textRf, &tf, isActive ? &textPrim : &textMuted);
 
-        // Close Button (×)
-        if (m_hoverTabClose == (int)i) {
-            Gdiplus::SolidBrush closeCircle(colors::TabHover);
-            g.FillEllipse(&closeCircle, (int)m_tabCloseRects[i].left, (int)m_tabCloseRects[i].top, 14, 14);
+        // Center the strokes on the actual tab-close target.
+        const auto& button=m_tabCloseRects[i];
+        const float cx=(button.left+button.right)*0.5f;
+        const float cy=(button.top+button.bottom)*0.5f;
+        const bool over=m_hoverTabClose==static_cast<int>(i);
+        if(over){
+            Gdiplus::SolidBrush highlight(colors::light ? Gdiplus::Color(35,0,0,0)
+                                                       : Gdiplus::Color(48,255,255,255));
+            g.FillEllipse(&highlight,cx-8.f,cy-8.f,16.f,16.f);
         }
-        Gdiplus::Font closeFont(L"Segoe UI", 9.0f, Gdiplus::FontStyleRegular);
-        g.DrawString(L"×", -1, &closeFont, Gdiplus::PointF((float)m_tabCloseRects[i].left + 2.0f, (float)m_tabCloseRects[i].top - 2.0f), &textMuted);
+        Gdiplus::Pen cross(over ? colors::TextPrimary : colors::TextSecondary,1.45f);
+        cross.SetStartCap(Gdiplus::LineCapRound);
+        cross.SetEndCap(Gdiplus::LineCapRound);
+        g.DrawLine(&cross,cx-3.5f,cy-3.5f,cx+3.5f,cy+3.5f);
+        g.DrawLine(&cross,cx+3.5f,cy-3.5f,cx-3.5f,cy+3.5f);
     }
 
     // Plus (+) button in tab bar
@@ -1246,7 +1395,7 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
             Gdiplus::SolidBrush badgeInk(Gdiplus::Color(255,255,255,255));
             g.DrawString(lbuf, -1, &lf, Gdiplus::RectF(14.0f, (float)curY + 2.0f, 22.0f, 22.0f), &sf, &badgeInk);
 
-            g.DrawString(b.title.c_str(), -1, &itemFont, Gdiplus::PointF(44.0f, (float)curY + 4.0f), m_visited.contains(b.url)?&visitedInk:&textWhite);
+            g.DrawString(b.title.c_str(), -1, &itemFont, Gdiplus::PointF(44.0f, (float)curY + 4.0f), m_visited.contains(visitedKey(b.url))?&visitedInk:&textWhite);
             curY += 34;
         }
     } else if (m_activeSidebarTab == SidebarTab::ReadingList) {
@@ -1258,7 +1407,7 @@ void Browser::paintSidebar(Gdiplus::Graphics& g, int height) {
             if (!matches(r.title,r.url)) continue;
             if (skip) {--skip;continue;}
             if (curY > height - 70) break;
-            g.DrawString(r.title.c_str(), -1, &itemBoldFont, Gdiplus::PointF(14.0f, (float)curY), m_visited.contains(r.url)?&visitedInk:&textWhite);
+            g.DrawString(r.title.c_str(), -1, &itemBoldFont, Gdiplus::PointF(14.0f, (float)curY), m_visited.contains(visitedKey(r.url))?&visitedInk:&textWhite);
             g.DrawString(r.excerpt.c_str(), -1, &subFont, Gdiplus::RectF(14.0f, (float)curY + 20.0f, (float)(sbW - 28), 32.0f), nullptr, &textMuted);
             curY += 58;
         }
@@ -1673,6 +1822,13 @@ void Browser::onMouseDown(POINT pt) {
         AppendMenuW(hMenu,MF_STRING,105,L"Settings\x2026\tCtrl+,");
         AppendMenuW(hMenu,MF_STRING,106,L"Choose iCloud Drive Visits Folder\x2026");
         if(!m_drive.root.empty()) AppendMenuW(hMenu,MF_STRING,107,L"Turn Off History Exchange");
+        AppendMenuW(hMenu,MF_STRING|(m_history.empty()?MF_GRAYED:0),109,L"Export Recent History for Safari\x2026");
+        if (drive::env(L"SAFARI2_DRIVE_DIR").empty())
+            AppendMenuW(hMenu,MF_STRING,110,m_readingShare.writer.empty()?L"Share Reading List with Safari\x2026":L"Stop Reading List Sharing\x2026");
+        if (drive::env(L"SAFARI2_DRIVE_DIR").empty()){
+            AppendMenuW(hMenu,MF_STRING,111,m_phone.root.empty()?L"Show Links from Shortcuts\x2026":L"Stop Showing Links from Shortcuts");
+            if(m_readingShare.writer.empty())AppendMenuW(hMenu,MF_STRING,112,L"Send Reading List to Shortcuts\x2026");
+        }
         AppendMenuW(hMenu,MF_STRING,108,L"Find in Page\tCtrl+F");
 
         POINT screenPt{ m_btnFormat.left, m_btnFormat.bottom + 4 };
@@ -1692,6 +1848,28 @@ void Browser::onMouseDown(POINT pt) {
             navigate(L"chronos:settings");
         } else if (cmd==106 || cmd==107) {
             configureExchange(cmd==107);
+        } else if(cmd==111) {
+            configurePhone();
+        } else if(cmd==112) {
+            configureReading(true);
+        } else if(cmd==110) {
+            configureReading();
+        } else if(cmd==109 && drive::env(L"SAFARI2_SILENT_TEST")!=L"1") {
+            if (MessageBoxW(m_hwnd,
+                L"Export up to 200 recent addresses and titles, including received visits?\n\n"
+                L"Full URLs may include search terms and private links. Choose an unshared folder. "
+                L"The file is readable by anyone with access to that folder.",
+                L"Export History for Safari",MB_YESNO|MB_DEFBUTTON2)!=IDYES) return;
+            auto folder=choosePrivateFolder(m_hwnd,L"Save a new history folder in a private location");
+            if (folder.empty()) return;
+            auto file=apple::save(folder,m_history);
+            if (file.empty()) {
+                MessageBoxW(m_hwnd,L"No eligible visits or the folder could not be written.",L"History Export",MB_OK);
+            } else {
+                auto msg=L"Saved "+file.wstring()+L"\n\nOn iPhone, open Settings > Apps > Safari > Import. "
+                    L"Choose History.json. Importing changes your Safari history. Delete the export when finished.";
+                MessageBoxW(m_hwnd,msg.c_str(),L"History Export",MB_OK);
+            }
         } else if(cmd==108) {
             openFind();
         }

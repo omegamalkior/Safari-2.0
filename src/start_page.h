@@ -1,5 +1,7 @@
 #pragma once
 #include "theme.h"
+#include "shortcuts.h"
+#include "visit_key.h"
 
 #include <string>
 #include <vector>
@@ -9,7 +11,7 @@
 
 namespace safari {
 
-inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std::wstring>>& favorites={},const char* status="History exchange is off",const std::unordered_set<std::wstring>& visited={}) {
+inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std::wstring>>& favorites={},const char* status="History exchange is off",const std::unordered_set<std::wstring>& visited={},const shortcuts::Snapshot* phone=nullptr) {
     std::string html = R"HTML(<!doctype html>
 <html>
 <head>
@@ -57,7 +59,21 @@ inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std
     <div class="app-sub">WebKit for Windows</div>
   </div>
 
-  <h2>Favorites</h2>
+  )HTML";
+    if (phone) {
+        html+="<h2>From Apple Shortcuts</h2><div style='max-height:200px;overflow:auto'>";
+        if(phone->issue) html+="<p>Check that your link files are available offline.</p>";
+        if(phone->links.empty() && !phone->issue)
+            html+=phone->found?"<p>No shared links.</p>":"<p>Waiting for an iPhone or iPad snapshot.</p>";
+        for(const auto& [device,url]:phone->links) {
+            auto end=url.find_first_of("?#");
+            auto label=url.substr(0,end);
+            html+="<a class='label' rel='noreferrer' style='display:block;text-align:left;max-width:100%;padding:9px 0;font-size:14px;text-decoration:none' href=\""+
+                htmlEscape(url)+"\"><b style='color:#3087ea'>"+htmlEscape(device)+"</b> &nbsp;"+htmlEscape(label)+"</a>";
+        }
+        html+="</div>";
+    }
+    html+=R"HTML(  <h2>Favorites</h2>
   <div class="grid">
   )HTML";
     size_t number=0;
@@ -68,7 +84,7 @@ inline std::string getStartPageHtml(const std::vector<std::pair<std::wstring,std
             std::to_string((number*83+207)%360)+",70%,55%),hsl("+std::to_string((number*83+232)%360)+",65%,38%))'>"+
             htmlEscape(toUtf8(label.substr(0,1)))+"</div><div class='label' style='max-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>"+
             htmlEscape(toUtf8(label))+"</div></a>";
-        if (visited.contains(url)) {
+        if (visited.contains(visitedKey(url))) {
             auto pos=html.rfind("</a>");
             html.insert(pos,colors::light?"<small style='color:#673ab7'>Visited</small>":"<small style='color:#ceb0ff'>Visited</small>");
         }

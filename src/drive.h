@@ -1,5 +1,6 @@
 #pragma once
 #include "history_exchange.h"
+#include "visit_key.h"
 #include <map>
 #include <vector>
 #include <algorithm>
@@ -29,6 +30,10 @@ struct Config {
     static fs::path settingsFile() {
         fs::path base=env(L"LOCALAPPDATA");
         return base.is_absolute()?base/L"SafariTwo"/L"Exchange.cfg":fs::path{};
+    }
+    static fs::path readingSettings() {
+        auto settings=settingsFile();
+        return settings.empty()?fs::path{}:settings.parent_path()/L"ReadingShare.cfg";
     }
     static Config readSaved(const fs::path& path) {
         std::error_code ec;
@@ -76,7 +81,7 @@ class Reader {
     unsigned ticks=0;
     std::map<fs::path,std::pair<fs::file_time_type,uintmax_t>> versions;
 public:
-    Batch poll(Config config, Rows pending={}) {
+    Batch poll(Config config, Rows pending={},bool readingOnly=false) {
         Batch out;
         std::error_code ec;
         auto dir=config.root;
@@ -84,13 +89,26 @@ public:
         if (!pending.empty() && (!identifier(config.writer) || config.writer.size()>60))
             return {{},std::move(pending),true};
         if (!pending.empty()) {
-            auto path=dir/(L"s2-win-"+config.writer+L".tsv");
+            auto path=dir/((readingOnly?L"reading-win-":L"s2-win-")+config.writer+L".tsv");
             auto status=fs::symlink_status(path,ec);
             std::string payload;
             for (auto& [stamp,url] : pending)
                 if (exchange::web(url)) payload+=std::to_string(stamp)+"\t"+url+"\n";
-            if (status.type()==fs::file_type::not_found ||
-                (fs::is_regular_file(status) && payload.size()<=exchange::limit && fs::file_size(path,ec)<=exchange::limit-payload.size() && !ec)) {
+            bool ready=status.type()==fs::file_type::not_found;
+            uintmax_t size=0;
+            if (fs::is_regular_file(status)) {
+                size=fs::file_size(path,ec);
+                ready=!ec && size<=exchange::limit;
+                if(ready && size) {
+                    std::ifstream tail(path,std::ios::binary);
+                    char last=0;
+                    ready=bool(tail.seekg(-1,std::ios::end).get(last));
+                    // Invalidate a torn record before appending, never promote
+                    // a truncated URL to a complete visit.
+                    if (ready && last!='\n') payload.insert(0,"\t\n");
+                }
+            }
+            if (ready && payload.size()<=exchange::limit-size) {
                 std::ofstream file(path,std::ios::app|std::ios::binary);
                 file<<payload;
                 file.close();
@@ -99,6 +117,7 @@ public:
             out.unsent=std::move(pending);
             out.unavailable=!out.unsent.empty();
         }
+        if (readingOnly) return out;
         ec.clear();
         // A cloud provider may replace a file while preserving both size and mtime.
         // Periodically invalidate the metadata cache without losing visit high-water marks.
@@ -138,14 +157,20 @@ public:
                 auto url=line.substr(sep+1);
                 if (result.ec!=std::errc{} || result.ptr!=line.data()+sep || t<=0 || t>upper ||
                     !exchange::web(url) || !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,url.data(),int(url.size()),nullptr,0)) continue;
-                std::string key(url);
-                if (latest.size()>=100000 && !latest.contains(key)) {out.unavailable=true; continue;}
-                if (latest[key]<t) {
-                    latest[key]=t;
-                    changed[key]=t;
+                auto key=webVisitKey(std::string(url));
+                auto prior=latest.lower_bound(key);
+                if (prior==latest.end() || prior->first!=key) {
+                    if (latest.size()>=100000) {out.unavailable=true; continue;}
+                    latest.emplace_hint(prior,key,t);
+                } else {
+                    if (prior->second>=t) continue;
+                    prior->second=t;
                 }
+                changed[std::move(key)]=t;
             }
-            if (input.empty()) versions[p]=version;
+            // A partial tail needs another read only after file metadata changes
+            // or the existing periodic full refresh.
+            versions[p]=version;
         }
         if (ec) out.unavailable=true;
         out.visits.reserve(changed.size());

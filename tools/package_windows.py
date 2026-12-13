@@ -23,7 +23,11 @@ with zipfile.ZipFile(sdk) as source, zipfile.ZipFile(output, 'w', zipfile.ZIP_DE
         if name in helpers or name.endswith('.dll') or name.startswith('WebKit.resources/'):
             bundle.writestr(root + name, source.read(file))
     bundle.write(exe, root + 'Safari 2.0.exe')
-    for path in map(Path, ['resources/app.ico', 'resources/app-dark.ico', 'START-HERE.txt']):
+    loader = exe.parent / 'WebView2Loader.dll'
+    check(hashlib.sha256(loader.read_bytes()).hexdigest() == '462b36fd1be6ca9f7563466a89e57c41ef4a4def3e0a84fa885d203aea4a3aaf','Unexpected WebView2 loader')
+    for media in (loader,exe.parent/'WebView2-LICENSE.txt'):
+        bundle.write(media,root+media.name)
+    for path in map(Path, ['resources/app.ico', 'resources/app-dark.ico', 'START-HERE.txt', 'Safari-2-Shortcuts.txt']):
         bundle.write(path, root + path.name)
 with zipfile.ZipFile(output) as bundle:
     names = [s.removeprefix(root) for s in bundle.namelist()]
