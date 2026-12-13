@@ -6,6 +6,36 @@
 #include <mfreadwrite.h>
 #include "browser.h"
 #include "util.h"
+#include "drive.h"
+#include <filesystem>
+#include <vector>
+
+// Only this process and its own children inherit the portable paths.
+static bool initPortableData() {
+    namespace fs = std::filesystem;
+    std::vector<wchar_t> buffer(32768);
+    auto n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (!n || n >= buffer.size()) return false;
+    auto root = fs::path(buffer.data()).parent_path();
+    // Installed-binary checks must never use the user's portable data.
+    if (GetEnvironmentVariableW(L"SAFARI2_SILENT_TEST", nullptr, 0) &&
+        !GetEnvironmentVariableW(L"SAFARI2_TEST_PORTABLE", nullptr, 0)) {
+        auto temp = safari::drive::env(L"TEMP");
+        return fs::path(temp).is_absolute() && temp == safari::drive::env(L"LOCALAPPDATA")
+            && temp == safari::drive::env(L"APPDATA") && temp == safari::drive::env(L"USERPROFILE");
+    }
+    auto data = root / L"AppData";
+    auto redirect = [&](const wchar_t* name, const wchar_t* sub) {
+        auto folder = data / sub;
+        std::error_code ec;
+        fs::create_directories(folder, ec);
+        return !ec && SetEnvironmentVariableW(name, folder.c_str());
+    };
+    return redirect(L"LOCALAPPDATA", L"Local") && redirect(L"LOCALAPPDATALOW", L"LocalLow")
+        && redirect(L"APPDATA", L"Roaming")
+        // WinCairo also constructs some cache paths directly from USERPROFILE.
+        && SetEnvironmentVariableW(L"USERPROFILE", root.c_str());
+}
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
@@ -244,6 +274,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (!initPortableData()) return ERROR_PATH_NOT_FOUND;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     MFStartup(MF_VERSION, MFSTARTUP_FULL);
     safari::initGdiplus();

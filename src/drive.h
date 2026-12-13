@@ -41,6 +41,8 @@ struct Config {
         std::ifstream file(path,std::ios::binary);
         std::string dir,writer;
         if(!std::getline(file,dir)||!std::getline(file,writer))return {};
+        if (dir=="@automatic" && writer.empty() && path==settingsFile())
+            return {path.parent_path()/L"AppleHistory"/L"Visits", {}};
         try {
             Config c{fs::path(std::u8string(reinterpret_cast<const char8_t*>(dir.data()),dir.size())),std::wstring(writer.begin(),writer.end())};
             if(!c.root.is_absolute() || (!writer.empty() && (!identifier(c.writer)||writer.size()>60)))return {};
