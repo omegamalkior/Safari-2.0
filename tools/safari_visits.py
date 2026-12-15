@@ -17,10 +17,17 @@ BLOCK = 1024 * 1024
 NAME = re.compile(r's2-ios-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.tsv', re.ASCII | re.I)
 
 
+# The comment belongs to exactly one complete row. Readers that only know
+# timestamp + URL can still consume that row and ignore the metadata.
+EVENT_ID = re.compile(rb'#s2-id\t([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})', re.I)
+
+
 def receive_rows(file, writer, upper, due):
     # Never allocate a whole malformed line or publish an unfinished tail.
+    pending = None
     remaining = INPUT_LIMIT
     while remaining:
+        identity, pending = pending, None
         row = file.readline(min(8220, remaining))
         if not row:
             break
@@ -31,6 +38,11 @@ def receive_rows(file, writer, upper, due):
                 remaining -= len(row)
             continue
         row = row[:-1].removesuffix(b'\r')
+        if row.startswith(b'#s2-id'):
+            marker = EVENT_ID.fullmatch(row)
+            if marker:
+                pending = marker[1].decode('ascii').lower()
+            continue
         stamp, sep, raw = row.partition(b'\t')
         if not sep or not stamp.isdigit() or len(stamp) > 18 or len(raw) > 8192:
             continue
@@ -49,7 +61,9 @@ def receive_rows(file, writer, upper, due):
         if t > upper:
             due[0] = min(due[0], t)
             continue
-        yield writer, t, url
+        # The archive key is (writer, timestamp, URL). Scope the identity
+        # to its device and keep bare legacy rows on the original key.
+        yield (writer + '/' + identity if identity else writer), t, url
 
 
 def ingest(db, path, upper):
