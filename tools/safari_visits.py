@@ -73,30 +73,44 @@ def ingest(db, path, upper):
         size = before.st_size
         if size > INPUT_LIMIT:
             raise ValueError()
+        previous = db.execute('SELECT digest FROM seen WHERE writer=?', (writer,)).fetchone()
+        saved = previous[0] if previous else b''
+        prior_size = int.from_bytes(saved[40:], 'big') if len(saved) == 48 else 0
+        prior_due = int.from_bytes(saved[32:40], 'big') if len(saved) in (40, 48) else 0
         digest = hashlib.sha256()
-        first = source.read(BLOCK)
-        digest.update(first)
-        total = len(first)
+        total = offset = 0
+        first = b''
         while total < size:
             block = source.read(min(BLOCK, size - total))
             if not block:
                 raise ValueError()
+            if size <= BLOCK:
+                first = block
+            # Only skip a complete prefix verified byte-for-byte by SHA-256.
+            # A pending future visit must be revisited when its cutoff arrives.
+            if total < prior_size < size and prior_size <= total + len(block) and upper < prior_due:
+                cut = prior_size - total
+                digest.update(memoryview(block)[:cut])
+                if block[cut - 1] == 10 and digest.digest() == saved[:32]:
+                    offset = prior_size
+                digest.update(memoryview(block)[cut:])
+            else:
+                digest.update(block)
             total += len(block)
-            digest.update(block)
-        if total != size or source.read(1):
+        if source.read(1):
             raise ValueError()
         fingerprint = digest.digest()
-        previous = db.execute('SELECT digest FROM seen WHERE writer=?', (writer,)).fetchone()
-        # Legacy 32-byte hashes must be reprocessed once. They may hide skipped events.
-        if previous and len(previous[0]) == 40 and previous[0][:32] == fingerprint:
-            if upper < int.from_bytes(previous[0][32:], 'big'):
-                return
-        due = [2**63 - 1]
-        if size <= BLOCK:
-            stream = io.BytesIO(first)
-        else:
-            source.seek(0)
-            stream = source
+        if len(saved) in (40, 48) and saved[:32] == fingerprint and upper < prior_due:
+            return
+        stream = io.BytesIO(first) if len(first) == size else source
+        # A bare row could complete a previous ID line. Require a fresh
+        # marker at the boundary, otherwise replay from the beginning.
+        if offset:
+            stream.seek(offset)
+            if stream.read(7) != b'#s2-id\t':
+                offset = 0
+        stream.seek(offset)
+        due = [prior_due if offset else 2**63 - 1]
         with db:
             db.executemany('INSERT OR IGNORE INTO events VALUES(?,?,?)',
                            receive_rows(stream, writer, upper, due))
@@ -104,7 +118,7 @@ def ingest(db, path, upper):
             if after.st_size != size or after.st_mtime_ns != before.st_mtime_ns:
                 raise ValueError()
             db.execute('INSERT OR REPLACE INTO seen VALUES(?,?)',
-                       (writer, fingerprint + due[0].to_bytes(8, 'big')))
+                       (writer, fingerprint + due[0].to_bytes(8, 'big') + size.to_bytes(8, 'big')))
 
 
 def publish(base, db):
