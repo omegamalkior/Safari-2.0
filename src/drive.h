@@ -1,6 +1,7 @@
 #pragma once
 #include "history_exchange.h"
 #include "visit_key.h"
+#include "recent_visits.h"
 #include <map>
 #include <vector>
 #include <algorithm>
@@ -79,7 +80,7 @@ struct Batch {
     bool unavailable=false;
 };
 class Reader {
-    std::map<std::string,long long> latest;
+    RecentVisits<std::string> latest;
     unsigned ticks=0;
     std::map<fs::path,std::pair<fs::file_time_type,uintmax_t>> versions;
 public:
@@ -160,15 +161,8 @@ public:
                 if (result.ec!=std::errc{} || result.ptr!=line.data()+sep || t<=0 || t>upper ||
                     !exchange::web(url) || !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,url.data(),int(url.size()),nullptr,0)) continue;
                 auto key=webVisitKey(std::string(url));
-                auto prior=latest.lower_bound(key);
-                if (prior==latest.end() || prior->first!=key) {
-                    if (latest.size()>=100000) {out.unavailable=true; continue;}
-                    latest.emplace_hint(prior,key,t);
-                } else {
-                    if (prior->second>=t) continue;
-                    prior->second=t;
-                }
-                changed[std::move(key)]=t;
+                auto change=latest.record(key,t,[&](const auto& old){ changed.erase(old); });
+                if (change!=decltype(latest)::Change::none) changed[std::move(key)]=t;
             }
             // A partial tail needs another read only after file metadata changes
             // or the existing periodic full refresh.

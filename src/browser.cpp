@@ -753,11 +753,9 @@ void Browser::recordHistory(const std::wstring& title, const std::wstring& url) 
     auto utf8=toUtf8(url);
     exchange::record(utf8);
     auto key=visitedKey(url);
-    if (indexVisit(key,drive::now())) {
-        for (size_t i=0;i<24 && i<m_bookmarks.size();++i) {
-            if (visitedKey(m_bookmarks[i].url)==key) { updateStartPages(); break; }
-        }
-    }
+    auto previous=favoriteMarks();
+    indexVisit(key,drive::now());
+    if (previous!=favoriteMarks()) updateStartPages();
     if (auto ctx=WebKitHost::instance().context()) {
         if (auto link=WKStringCreateWithUTF8CString(utf8.c_str())) {
             WKContextAddVisitedLink(ctx,link);
@@ -2261,17 +2259,10 @@ bool Browser::isHitInteractive(POINT pt) const {
     return false;
 }
 
-bool Browser::indexVisit(const std::wstring& url,long long stamp) {
-    if (url.empty()) return false;
-    auto it=m_visited.find(url);
-    if (it==m_visited.end() && m_visited.size()>=100000) return false;
+void Browser::indexVisit(const std::wstring& url,long long stamp) {
+    if (url.empty()) return;
     m_resultQuery.clear();
-    if (it!=m_visited.end()) {
-        it->second=std::max(it->second,stamp);
-        return false;
-    }
-    m_visited.emplace(url,stamp);
-    return true;
+    m_visited.record(url,stamp);
 }
 
 // Keep the recent list small. Search all indexed URLs only when the query
