@@ -507,12 +507,22 @@ void Browser::createTab(const std::wstring& url,WKPageConfigurationRef supplied)
         }
     };
 
+    viewPtr->onLinkHovered = [this,viewPtr](const std::wstring& url) {
+        if (drive::env(L"SAFARI2_SILENT_TEST")==L"1")
+            SetPropW(m_hwnd,L"S2TestHoverCalls",reinterpret_cast<HANDLE>(
+                reinterpret_cast<size_t>(GetPropW(m_hwnd,L"S2TestHoverCalls"))+(url.empty()?1:1001)));
+        // Hidden test desktops report an immediate pointer leave.
+        if (url.empty() && drive::env(L"SAFARI2_TEST_HOVER_HOLD")==L"1" && drive::env(L"SAFARI2_SILENT_TEST")==L"1") return;
+        if (findTabIndex(viewPtr)!=static_cast<int>(m_activeTab)) return;
+        setHoveredLink(isWebUrl(url) ? visitedKey(url) : std::wstring{});
+    };
     viewPtr->onLoadingChanged = [this, viewPtr](bool loading) {
         int idx = findTabIndex(viewPtr);
         if (idx >= 0 && (size_t)idx < m_tabs.size()) {
             m_tabs[idx].isLoading = loading;
             if (m_activeTab == (size_t)idx) {
                 if (loading) {
+                    setHoveredLink({});
                     SetTimer(m_hwnd, 2002, 60, nullptr);
                 } else {
                     KillTimer(m_hwnd, 2002);
@@ -544,6 +554,7 @@ void Browser::createTab(const std::wstring& url,WKPageConfigurationRef supplied)
 
 void Browser::selectTab(size_t index) {
     if (index >= m_tabs.size()) return;
+    setHoveredLink({});
 
     if (m_activeTab < m_tabs.size() && m_tabs[m_activeTab].webView) {
         m_tabs[m_activeTab].webView->setVisible(false);
@@ -1127,6 +1138,25 @@ void Browser::paintTopChrome(Gdiplus::Graphics& g, int width) {
     );
     g.DrawString(displayHost.c_str(), -1, &fontDomain, textBoundF, &format, &textPrimary);
 
+    // Keep history in browser chrome. Never alter the page, its styles or
+    // the displayed origin to show whether the hovered target was visited.
+    if (!m_hoveredLink.empty() && m_visited.contains(m_hoveredLink)) {
+        const int left=m_addressBarRect.right+5;
+        const int right=(m_btnDownloads.right ? m_btnDownloads.left : m_btnShare.left)-5;
+        auto ink=colors::light ? Gdiplus::Color(255,103,58,183) : Gdiplus::Color(255,206,176,255);
+        if (right-left>=14) {
+            Gdiplus::Pen pen(ink,1.6f);
+            g.DrawEllipse(&pen,left+1,19,12,12);
+            Gdiplus::Point check[]={{left+4,25},{left+6,27},{left+10,23}};
+            g.DrawLines(&pen,check,3);
+        }
+        if (right-left>=98) {
+            Gdiplus::Font label(L"Segoe UI",12.0f,Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+            Gdiplus::SolidBrush brush(ink);
+            g.DrawString(L"Visited link",-1,&label,Gdiplus::RectF(float(left+16),9,76,32),&format,&brush);
+        }
+    }
+
     // Reload Icon
     Gdiplus::Pen reloadPen(m_hoverReload ? colors::TextPrimary : colors::TextSecondary, 1.6f);
     g.DrawArc(&reloadPen, (float)m_btnReload.left + 6.0f, (float)m_btnReload.top + 6.0f, 13.0f, 13.0f, 45.0f, 270.0f);
@@ -1681,7 +1711,21 @@ LRESULT CALLBACK Browser::downloadsPopupProc(HWND hwnd, UINT msg, WPARAM wParam,
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+void Browser::setHoveredLink(std::wstring key) {
+    if (m_hoveredLink==key) return;
+    bool redraw=m_visited.contains(key) || m_visited.contains(m_hoveredLink);
+    m_hoveredLink=std::move(key);
+    if (drive::env(L"SAFARI2_SILENT_TEST")==L"1")
+        SetPropW(m_hwnd,L"S2TestHoverState",reinterpret_cast<HANDLE>(
+            reinterpret_cast<size_t>(GetPropW(m_hwnd,L"S2TestHoverState")) | (size_t(1)<<(m_hoveredLink.empty()?0:(m_visited.contains(m_hoveredLink)?2:1)))));
+    if (redraw) {
+        RECT area{m_addressBarRect.right,8,m_btnShare.left,43};
+        InvalidateRect(m_hwnd,&area,FALSE);
+    }
+}
+
 void Browser::onMouseMove(POINT pt) {
+    setHoveredLink({});
     m_lastMousePos = pt;
 
     if (m_isDraggingSidebar) {

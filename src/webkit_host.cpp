@@ -20,6 +20,7 @@
 #include <WebKit/WKUserContentControllerRef.h>
 #include <WebKit/WKUserScriptInjectionTime.h>
 #include <WebKit/WKURL.h>
+#include <WebKit/WKHitTestResultRef.h>
 #include <WebKit/WKString.h>
 #include <WebKit/WKType.h>
 #include <WebKit/WKErrorRef.h>
@@ -183,6 +184,17 @@ bool WebView::create(HWND parent, const RECT& bounds,WKPageConfigurationRef supp
     WKPageUIClientV13 ui{};
     ui.base.version=13;
     ui.base.clientInfo=this;
+    ui.mouseDidMoveOverElement=[](WKPageRef,WKHitTestResultRef hit,WKEventModifiers,WKTypeRef,const void* info) {
+        auto view=static_cast<const WebView*>(info);
+        if (!view->onLinkHovered) return;
+        auto link=hit?WKHitTestResultCopyAbsoluteLinkURL(hit):nullptr;
+        auto text=link?WKURLCopyString(link):nullptr;
+        std::wstring url;
+        if (text && WKStringGetLength(text)<=8192) url=wkStringToWString(text);
+        if (text) WKRelease(text);
+        if (link) WKRelease(link);
+        view->onLinkHovered(url);
+    };
     ui.runOpenPanel=[](WKPageRef,WKFrameRef,WKOpenPanelParametersRef params,
                        WKOpenPanelResultListenerRef listener,const void* info){
         const auto* view=static_cast<const WebView*>(info);

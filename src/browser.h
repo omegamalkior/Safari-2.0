@@ -108,6 +108,8 @@ private:
     bool m_downloadsPopoverOpen = false;
     SidebarTab m_activeSidebarTab = SidebarTab::Bookmarks;
     std::wstring m_sidebarSearchQuery;
+    std::wstring m_hoveredLink;
+    void setHoveredLink(std::wstring key);
 
     // Tabs
     std::vector<Tab> m_tabs;

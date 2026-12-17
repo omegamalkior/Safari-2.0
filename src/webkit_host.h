@@ -74,6 +74,7 @@ public:
     std::function<void(const std::wstring&)> onTitleChanged;
     std::function<void(const std::wstring&)> onUrlChanged;
     std::function<void(const std::wstring&)> onVisitFinished;
+    std::function<void(const std::wstring&)> onLinkHovered;
     std::function<void(double)> onProgressChanged;
     std::function<void(bool)> onMediaFullscreen;
     std::function<void(bool loading)> onLoadingChanged;
