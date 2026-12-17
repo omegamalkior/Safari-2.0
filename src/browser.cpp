@@ -790,17 +790,31 @@ void Browser::refreshAppearance() {
     }
 }
 
+void Browser::collectDrive() {
+    // A queued message from a previous configuration may still be in flight.
+    // Never wait on a new provider operation on the window thread.
+    if (!m_poll.valid() || m_poll.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+    try { mergeDrive(m_poll.get()); }
+    catch (...) { m_unavailable=true; }
+}
+
 void Browser::pollDrive() {
     if (m_drive.root.empty()) return;
+    collectDrive();
+    if (m_poll.valid()) return;
     try {
-        if (m_poll.valid()) {
-            if (m_poll.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
-            mergeDrive(m_poll.get());
-        }
         auto reader=m_reader;
-        m_poll=std::async(std::launch::async,[reader,config=m_drive,pending=m_pending]() mutable {
+        std::packaged_task<drive::Batch()> read([reader,config=m_drive,pending=m_pending]() mutable {
             return reader->poll(config,std::move(pending));
         });
+        auto result=read.get_future();
+        // Notify only after the result is ready. The periodic poll remains a
+        // fallback if the notification is lost, and owns the polling cadence.
+        m_driveWorker=std::async(std::launch::async,[window=m_hwnd,read=std::move(read)]() mutable {
+            read();
+            PostMessageW(window,Browser::driveReady,0,0);
+        });
+        m_poll=std::move(result);
         m_pending.clear();
     } catch (...) { m_unavailable=true; }
 }

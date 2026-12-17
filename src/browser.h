@@ -79,6 +79,8 @@ public:
     bool onSetCursor();
     void onProgressTimer();
     void pollDrive();
+    static constexpr UINT driveReady = WM_APP + 37;
+    void collectDrive();
     void pollReading();
     void pollPhone();
     void refreshAppearance();
@@ -126,6 +128,7 @@ private:
     drive::Config m_drive = drive::Config::load();
     std::shared_ptr<drive::Reader> m_reader = std::make_shared<drive::Reader>();
     std::future<drive::Batch> m_poll;
+    std::future<void> m_driveWorker;
     drive::Rows m_pending;
     drive::Config m_readingShare;
     drive::Rows m_readingPending;
